@@ -315,9 +315,37 @@ namespace WowHeadParser
             return null;
         }
 
+        private static readonly object SqlFileLock = new object();
+
+        // Always save next to the .exe (bin\Debug\SQL when run from
+        // Visual Studio), never relative to the working directory,
+        // and create the folder + file up front so the output is
+        // there even if parsing finds nothing.
         public static String GetFileNameForCurrentTime(String optionName)
         {
-            return "SQL\\" + DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + optionName + ".sql";
+            String directory = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "SQL");
+            Directory.CreateDirectory(directory);
+            String fileName = Path.Combine(directory,
+                DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss") + optionName + ".sql");
+            lock (SqlFileLock)
+            {
+                if (!File.Exists(fileName))
+                    File.WriteAllText(fileName,
+                        "-- WowHeadParser (WotLK 3.3.5 / AzerothCore)\r\n" +
+                        "-- Generated " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\r\n");
+            }
+            return fileName;
+        }
+
+        public static void AppendSql(String fileName, String text)
+        {
+            if (String.IsNullOrEmpty(fileName) || String.IsNullOrEmpty(text))
+                return;
+            lock (SqlFileLock)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(fileName));
+                File.AppendAllText(fileName, text);
+            }
         }
 
         public static List<String> ExtractListJsonFromWithPattern(String input, String pattern)

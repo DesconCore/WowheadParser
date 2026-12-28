@@ -14,7 +14,7 @@ namespace WowHeadParser
     {
         const int MAX_WORKER = 50;
 
-        public Zone(MainWindow view, String optionName)
+        public Zone(MainWindow view, String optionName, String fileName = null)
         {
             m_view = view;
             m_zoneId = "0";
@@ -22,7 +22,7 @@ namespace WowHeadParser
             m_parsedEntitiesCount = 0;
             m_getZoneListBackgroundWorker = new BackgroundWorker[MAX_WORKER];
 
-            m_fileName      = "";
+            m_fileName      = fileName ?? "";
             m_optionName    = optionName;
             m_array         = new List<Entity>();
         }
@@ -36,7 +36,8 @@ namespace WowHeadParser
             m_array.Clear();
             m_parsedEntitiesCount = 0;
             m_timestamp = Tools.GetUnixTimestamp();
-            m_fileName = Tools.GetFileNameForCurrentTime(m_optionName);
+            if (String.IsNullOrEmpty(m_fileName))
+                m_fileName = Tools.GetFileNameForCurrentTime(m_optionName);
             m_timestamp = (Int32)(DateTime.UtcNow.Subtract(new DateTime(1970, 1, 1))).TotalSeconds;
         }
 
@@ -145,13 +146,20 @@ namespace WowHeadParser
         void AppendAllEntitiesToSql()
         {
             int tempCount = 0;
+            int written = 0;
             foreach (Entity entity in m_array)
             {
                 Console.WriteLine("Doing entity n°" + tempCount++);
-                String requestText = entity.GetSQLRequest();
-                requestText += requestText != "" ? "\n" : "";
-                File.AppendAllText(m_fileName, entity.GetSQLRequest());
+                String sql = entity.GetSQLRequest();
+                if (!String.IsNullOrWhiteSpace(sql))
+                {
+                    Tools.AppendSql(m_fileName, "\r\n" + sql + "\r\n");
+                    ++written;
+                }
             }
+            if (written == 0)
+                Tools.AppendSql(m_fileName,
+                    "\r\n-- Zone " + m_zoneId + ": no SQL generated.\r\n");
 
             Console.WriteLine("Elapsed Time : " + ((Int32)(DateTime.UtcNow.Subtract(new DateTime(1970, 1, 1))).TotalSeconds - m_timestamp));
         }

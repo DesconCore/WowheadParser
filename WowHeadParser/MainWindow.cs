@@ -134,7 +134,7 @@ namespace WowHeadParser
                 }
                 case 2:
                 {
-                    Zone zone = new Zone(this, m_optionName);
+                    Zone zone = new Zone(this, m_optionName, m_fileName);
                     success = zone.StartParsing(ids[currentId]);
 
                     break;
@@ -183,6 +183,8 @@ namespace WowHeadParser
                 setProgressBar(100);
                 timeLeftLabel.Text = "Finished";
                 SetStartButtonEnableState(true);
+                if (!String.IsNullOrEmpty(m_fileName))
+                    MessageBox.Show("SQL saved to:\r\n" + m_fileName, "WowHeadParser");
                 currentId = 0;
                 if (m_zeroPercentLootChance)
                 {

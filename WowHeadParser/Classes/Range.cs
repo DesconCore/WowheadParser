@@ -11,7 +11,6 @@ namespace WowHeadParser
 {
     class Range
     {
-        static readonly object locker = new object();
         // Be polite to Wowhead: few parallel page fetches.
         const int MAX_WORKER = 4;
 
@@ -76,27 +75,27 @@ namespace WowHeadParser
                 e.Result = e.Argument;
                 Entity entity = m_view.CreateNeededEntity(m_from + tempIndex);
                 entity.webClient = m_webClients[(int)e.Result];
-                // If entity is false, don't even continue here
                 if (entity.ParseSingleJson())
                 {
-                    String requestText = "\n\n" + entity.GetSQLRequest();
-                    requestText += requestText != "" ? "\n" : "";
-                    if (requestText.Equals("\n\n\n"))
-                        return;
-
-                    lock (locker)
-                    { // AppendAllTexts is not thread safe, by using a lock it will be
-                        Directory.CreateDirectory(Path.GetDirectoryName(m_fileName));
-                        File.AppendAllText(m_fileName, entity.GetSQLRequest());
-                    }
+                    String sql = entity.GetSQLRequest();
+                    if (String.IsNullOrWhiteSpace(sql))
+                        Tools.AppendSql(m_fileName,
+                            "\r\n-- ID " + (m_from + tempIndex) + ": parsed, but no SQL generated (check the selected options).\r\n");
+                    else
+                        Tools.AppendSql(m_fileName, "\r\n" + sql + "\r\n");
+                }
+                else
+                {
+                    Tools.AppendSql(m_fileName,
+                        "\r\n-- ID " + (m_from + tempIndex) + ": nothing parsed from Wowhead (page not found or unexpected format).\r\n");
                 }
             }
             catch (Exception ex)
             {
-                if (ex.Message.IndexOf("404") != -1)
-                    Console.WriteLine("Introuvable");
-                else
-                    Console.WriteLine("Erreur" + ex);
+                Console.WriteLine("Erreur" + ex);
+                Tools.AppendSql(m_fileName,
+                    "\r\n-- ID " + (m_from + tempIndex) + ": error: " +
+                    ex.Message.Replace("\r", " ").Replace("\n", " ") + "\r\n");
             }
             ++m_parsedEntitiesCount;
         }
