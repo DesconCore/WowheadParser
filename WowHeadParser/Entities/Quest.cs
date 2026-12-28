@@ -88,8 +88,10 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String questHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl());
 
-            if (questHtml.Contains("inputbox-error") || questHtml.Contains("database-detail-page-not-found-message"))
-                return false;
+            if (String.IsNullOrWhiteSpace(questHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(questHtml))
+                return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
+
+            bool entityFound = Tools.HasEntityLink(questHtml, "quest", m_data.id);
 
             if (IsCheckboxChecked("starter/ender"))
             {
@@ -166,10 +168,9 @@ namespace WowHeadParser.Entities
                 optionSelected = true;
             }
 
-            if (optionSelected)
+            if (optionSelected || entityFound)
                 return true;
-            else
-                return false;
+            return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
         }
 
         public void SetData(dynamic questData)

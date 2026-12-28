@@ -45,6 +45,14 @@ namespace WowHeadParser.Entities
 
         public virtual bool ParseSingleJson(int id = 0) { return false; }
 
+        public String LastParseMessage { get; protected set; }
+
+        protected bool FailParse(String message)
+        {
+            LastParseMessage = message;
+            return false;
+        }
+
         public virtual String GetSQLRequest() { return ""; }
 
         public void SetIsError() { isError = true; }

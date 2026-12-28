@@ -80,12 +80,18 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String itemHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl());
 
-            String dataPattern = @"\$\.extend\(g_items\[" + m_data.id + @"\], (.+)\);";
+            if (String.IsNullOrWhiteSpace(itemHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(itemHtml))
+                return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
-            String itemDataJSon = Tools.ExtractJsonFromWithPattern(itemHtml, dataPattern);
+            bool entityFound = Tools.HasEntityLink(itemHtml, "item", m_data.id);
+            String itemDataJSon = Tools.ExtractEntityData(itemHtml, "g_items", m_data.id);
             if (itemDataJSon != null)
             {
+                int requestedId = m_data.id;
                 m_data = JsonConvert.DeserializeObject<ItemParsing>(itemDataJSon);
+                if (m_data.id == 0)
+                    m_data.id = requestedId;
+                entityFound = true;
             }
 
             if (IsCheckboxChecked("locale"))
@@ -149,10 +155,9 @@ namespace WowHeadParser.Entities
                 }
             }
 
-            if (optionSelected)
+            if (optionSelected || entityFound)
                 return true;
-            else
-                return false;
+            return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
         }
 
         public override String GetSQLRequest()

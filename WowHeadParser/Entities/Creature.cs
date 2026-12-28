@@ -153,17 +153,20 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String creatureHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl(), webClient);
 
-            if (creatureHtml.Contains("inputbox-error") || creatureHtml.Contains("database-detail-page-not-found-message"))
-                return false;
+            if (String.IsNullOrWhiteSpace(creatureHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(creatureHtml))
+                return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
-            String dataPattern = @"\$\.extend\(g_npcs\[" + m_creatureTemplateData.id + @"\], (.+)\);";
+            bool entityFound = Tools.HasEntityLink(creatureHtml, "npc", m_creatureTemplateData.id);
             String creatureHealthPattern = @"<div>(?:Health|Vie): ((?:\d|,|\.)+)</div>";
             String creatureMoneyPattern = @"\[money=([0-9]+)\]";
 
-            String creatureTemplateDataJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, dataPattern);
+            String creatureTemplateDataJSon = Tools.ExtractEntityData(creatureHtml, "g_npcs", m_creatureTemplateData.id);
             if (creatureTemplateDataJSon != null)
             {
                 CreatureTemplateParsing creatureTemplateData = JsonConvert.DeserializeObject<CreatureTemplateParsing>(creatureTemplateDataJSon);
+                if (creatureTemplateData.id == 0)
+                    creatureTemplateData.id = m_creatureTemplateData.id;
+                entityFound = true;
 
                 String creatureHealthDataJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureHealthPattern);
                 String creatureMoneyData = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureMoneyPattern);
@@ -268,10 +271,9 @@ namespace WowHeadParser.Entities
                 }
             }
 
-            if (optionSelected)
+            if (optionSelected || entityFound)
                 return true;
-            else
-                return false;
+            return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
         }
 
         public void SetCreatureTemplateData(CreatureTemplateParsing creatureData, String money, String creatureHealthDataJSon)

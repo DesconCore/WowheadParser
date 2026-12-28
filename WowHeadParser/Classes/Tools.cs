@@ -150,6 +150,9 @@ namespace WowHeadParser
 
     class Tools
     {
+        [ThreadStatic] public static int LastFetchStatus;
+        [ThreadStatic] public static String LastFetchError;
+
         public static HttpClient InitHttpClient()
         {
             ServicePointManager.ServerCertificateValidationCallback += ValidateRemoteCertificate;
@@ -181,22 +184,78 @@ namespace WowHeadParser
             if (webClient == null)
                 webClient = InitHttpClient();
 
+            LastFetchStatus = 0;
+            LastFetchError = "";
             try
             {
                 using (HttpResponseMessage response = webClient.GetAsync(url).Result)
                 {
+                    LastFetchStatus = (int)response.StatusCode;
                     using (HttpContent content = response.Content)
                     {
-                        return content.ReadAsStringAsync().Result;
+                        String html = content.ReadAsStringAsync().Result;
+                        if (!response.IsSuccessStatusCode)
+                            LastFetchError = "HTTP " + LastFetchStatus + " " + response.ReasonPhrase;
+                        return html ?? "";
                     }
                 }
             }
             catch (Exception ex)
             {
+                LastFetchError = ex.GetBaseException().Message;
                 Console.Write(ex);
             }
 
             return "";
+        }
+
+        public static bool IsNotFoundPage(String html)
+        {
+            if (String.IsNullOrWhiteSpace(html))
+                return false;
+            return html.IndexOf("database-detail-page-not-found-message", StringComparison.OrdinalIgnoreCase) >= 0
+                || html.IndexOf("inputbox-error", StringComparison.OrdinalIgnoreCase) >= 0
+                || html.IndexOf("Page Not Found", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool HasEntityLink(String html, String type, int id)
+        {
+            return !String.IsNullOrEmpty(html) && Regex.IsMatch(html,
+                "/" + Regex.Escape(type) + "=" + id + "(?![0-9])");
+        }
+
+        public static String DescribeFetchFailure(String url)
+        {
+            if (!String.IsNullOrEmpty(LastFetchError))
+                return "could not load " + url + " (" + LastFetchError + ")";
+            if (LastFetchStatus == 404)
+                return "Wowhead page not found: " + url + " (check the selected type and ID)";
+            return "Wowhead page not found or empty: " + url + " (check the selected type and ID)";
+        }
+
+        // Entity data has appeared as $.extend(g_npcs[ID], {...}),
+        // g_npcs[ID] = {...} and g_npcs.add(ID, {...}). Extract the
+        // balanced object instead of a greedy regex to end of line.
+        public static String ExtractEntityData(String html, String collection, int id)
+        {
+            if (String.IsNullOrEmpty(html))
+                return null;
+            String[] anchors = {
+                "$.extend(" + collection + "[" + id + "],",
+                collection + "[" + id + "] =",
+                collection + "[" + id + "]=",
+                collection + ".add(" + id + ",",
+                collection + ".add(" + id + ", ",
+            };
+            foreach (String anchor in anchors)
+            {
+                int at = html.IndexOf(anchor, StringComparison.Ordinal);
+                if (at < 0) continue;
+                int start = html.IndexOf('{', at + anchor.Length);
+                if (start >= 0 && start - at < anchor.Length + 16)
+                    return ExtractBalanced(html, start, '{', '}');
+            }
+            return null;
         }
 
         public static String GetWowheadUrl(String type, String id)

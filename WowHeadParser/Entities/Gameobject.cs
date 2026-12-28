@@ -84,12 +84,18 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String gameobjectHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl());
 
-            String gameobjectDataPattern = @"\$\.extend\(g_objects\[" + m_data.id + @"\], (.+)\);";
+            if (String.IsNullOrWhiteSpace(gameobjectHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(gameobjectHtml))
+                return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
-            String gameobjectDataJSon = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectDataPattern);
+            bool entityFound = Tools.HasEntityLink(gameobjectHtml, "object", m_data.id);
+            String gameobjectDataJSon = Tools.ExtractEntityData(gameobjectHtml, "g_objects", m_data.id);
             if (gameobjectDataJSon != null)
             {
+                int requestedId = m_data.id;
                 m_data = JsonConvert.DeserializeObject<GameObjectParsing>(gameobjectDataJSon);
+                if (m_data.id == 0)
+                    m_data.id = requestedId;
+                entityFound = true;
             }
 
             if (IsCheckboxChecked("locale"))
@@ -130,10 +136,9 @@ namespace WowHeadParser.Entities
                 }
             }
 
-            if (optionSelected)
+            if (optionSelected || entityFound)
                 return true;
-            else
-                return false;
+            return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
         }
 
         public void SetGameobjectLootData(GameObjectLootItemParsing[] gameobjectLootItemDatas, GameObjectLootCurrencyParsing[] gameobjectLootCurrencyDatas)

@@ -86,8 +86,12 @@ namespace WowHeadParser
                 }
                 else
                 {
+                    String reason = String.IsNullOrWhiteSpace(entity.LastParseMessage)
+                        ? "nothing parsed from Wowhead (unexpected page format)"
+                        : entity.LastParseMessage;
                     Tools.AppendSql(m_fileName,
-                        "\r\n-- ID " + (m_from + tempIndex) + ": nothing parsed from Wowhead (page not found or unexpected format).\r\n");
+                        "\r\n-- ID " + (m_from + tempIndex) + ": " +
+                        reason.Replace("\r", " ").Replace("\n", " ") + "\r\n");
                 }
             }
             catch (Exception ex)
