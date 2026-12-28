@@ -188,8 +188,7 @@ namespace WowHeadParser.Entities
 
                     m_itemLocalesBuilder.SetFieldsNames("locale", "Name", "Description");
                     m_itemLocalesBuilder.AppendFieldsValue(m_data.id, locale, m_data.name ?? "", m_data.description ?? "");
-                    returnSql += m_itemLocalesBuilder.ToString() + "
-";
+                    returnSql += m_itemLocalesBuilder.ToString() + "\n";
                 }
             }
 
@@ -256,8 +255,7 @@ namespace WowHeadParser.Entities
                     m_itemDroppedByBuilder.AppendFieldsValue(itemDroppedByData.id, m_data.id, 0, percentStr, 0, 1, 0, "1", "1", "");
                 }
 
-                returnSql += m_itemDroppedByBuilder.ToString() + "
-";
+                returnSql += m_itemDroppedByBuilder.ToString() + "\n";
             }
 
             if (IsCheckboxChecked("sold by") && m_itemSoldByDatas != null)
@@ -277,8 +275,7 @@ namespace WowHeadParser.Entities
 
                     if (extendedCost)
                     {
-                        returnSql += "-- Vendor " + itemSoldByData.id + " sells item " + m_data.id + " for emblems/items; skipped, set its ExtendedCost by hand.
-";
+                        returnSql += "-- Vendor " + itemSoldByData.id + " sells item " + m_data.id + " for emblems/items; skipped, set its ExtendedCost by hand.\n";
                         continue;
                     }
 
@@ -287,8 +284,7 @@ namespace WowHeadParser.Entities
                     m_itemSoldByBuilder.AppendFieldsValue(itemSoldByData.id, 0, m_data.id, maxCount, incrTime, 0);
                 }
 
-                returnSql += m_itemSoldByBuilder.ToString() + "
-";
+                returnSql += m_itemSoldByBuilder.ToString() + "\n";
             }
 
             return returnSql;

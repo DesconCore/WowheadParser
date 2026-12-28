@@ -518,8 +518,7 @@ namespace WowHeadParser.Entities
                 if (rank < 0 || rank > 4)
                     rank = m_isBoss ? 3 : 0;
                 m_creatureTemplateBuilder.AppendFieldsValue(m_creatureTemplateData.id, m_creatureTemplateData.minlevel, m_creatureTemplateData.maxlevel, m_creatureTemplateData.name, m_subname ?? "", rank, m_creatureTemplateData.type, m_creatureTemplateData.family);
-                returnSql += m_creatureTemplateBuilder.ToString() + "
-";
+                returnSql += m_creatureTemplateBuilder.ToString() + "\n";
 
                 if (m_modelid > 0)
                 {
@@ -527,8 +526,7 @@ namespace WowHeadParser.Entities
                     m_creatureTemplateModelBuilder.SetFieldsNames("Idx", "CreatureDisplayID", "DisplayScale", "Probability");
 
                     m_creatureTemplateModelBuilder.AppendFieldsValue(m_creatureTemplateData.id, "0", m_modelid, "1", "1");
-                    returnSql += m_creatureTemplateModelBuilder.ToString() + "
-";
+                    returnSql += m_creatureTemplateModelBuilder.ToString() + "\n";
                 }
             }
 
@@ -743,25 +741,20 @@ namespace WowHeadParser.Entities
                 // creature entry. The creature entry is used as the
                 // TrainerId here; check trainer.Type/Requirement and
                 // any existing creature_default_trainer row by hand.
-                returnSql += "-- Trainer rows use TrainerId = creature entry; verify trainer Type/Requirement before importing.
-";
-                returnSql += "INSERT IGNORE INTO `trainer` (`Id`, `Type`, `Requirement`, `Greeting`) VALUES (" + m_creatureTemplateData.id + ", 2, 0, '');
-";
-                returnSql += "INSERT IGNORE INTO `creature_default_trainer` (`CreatureId`, `TrainerId`) VALUES (" + m_creatureTemplateData.id + ", " + m_creatureTemplateData.id + ");
-";
+                returnSql += "-- Trainer rows use TrainerId = creature entry; verify trainer Type/Requirement before importing.\n";
+                returnSql += "INSERT IGNORE INTO `trainer` (`Id`, `Type`, `Requirement`, `Greeting`) VALUES (" + m_creatureTemplateData.id + ", 2, 0, '');\n";
+                returnSql += "INSERT IGNORE INTO `creature_default_trainer` (`CreatureId`, `TrainerId`) VALUES (" + m_creatureTemplateData.id + ", " + m_creatureTemplateData.id + ");\n";
                 m_creatureTrainerBuilder = new SqlBuilder("trainer_spell", "TrainerId", SqlQueryType.DeleteInsertByPair);
                 m_creatureTrainerBuilder.SetFieldsNames("SpellId", "MoneyCost", "ReqSkillLine", "ReqSkillRank", "ReqAbility1", "ReqAbility2", "ReqAbility3", "ReqLevel");
 
-                returnSql += "UPDATE creature_template SET npcflag = npcflag | 16 WHERE entry = " + m_creatureTemplateData.id + ";
-";
+                returnSql += "UPDATE creature_template SET npcflag = npcflag | 16 WHERE entry = " + m_creatureTemplateData.id + ";\n";
                 foreach (CreatureTrainerParsing creatureTrainerData in m_creatureTrainerDatas)
                 {
                     int reqskill = creatureTrainerData.learnedat > 0 && creatureTrainerData.skill != null && creatureTrainerData.skill.Length > 0 ? creatureTrainerData.skill[0] : 0;
                     m_creatureTrainerBuilder.AppendFieldsValue(m_creatureTemplateData.id, creatureTrainerData.id, creatureTrainerData.trainingcost, reqskill, creatureTrainerData.learnedat, 0, 0, 0, creatureTrainerData.level);
                 }
 
-                returnSql += m_creatureTrainerBuilder.ToString() + "
-";
+                returnSql += m_creatureTrainerBuilder.ToString() + "\n";
             }
 
             if (IsCheckboxChecked("quest starter") && m_creatureQuestStarterDatas != null)
