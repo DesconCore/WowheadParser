@@ -88,7 +88,7 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String questHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl());
 
-            if (String.IsNullOrWhiteSpace(questHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(questHtml))
+            if (String.IsNullOrWhiteSpace(questHtml) || Tools.IsFetchBlocked(questHtml) || Tools.IsNotFoundPage(questHtml))
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
             bool entityFound = Tools.HasEntityLink(questHtml, "quest", m_data.id);

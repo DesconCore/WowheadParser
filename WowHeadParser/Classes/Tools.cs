@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace WowHeadParser
 {
@@ -152,16 +153,49 @@ namespace WowHeadParser
     {
         [ThreadStatic] public static int LastFetchStatus;
         [ThreadStatic] public static String LastFetchError;
+        [ThreadStatic] public static bool LastFetchWasChallenge;
 
+        private static HttpClient SharedHttpClient;
+        private static readonly object HttpClientLock = new object();
+
+        // One shared client with cookies + compression and full
+        // browser headers. Wowhead sits behind an anti-bot WAF:
+        // a bare HttpClient with only a User-Agent gets a 403
+        // challenge page (no entity data at all), which used to
+        // surface as "unexpected Wowhead page format" even for
+        // valid pages such as item=49623 (Shadowmourne).
         public static HttpClient InitHttpClient()
         {
-            ServicePointManager.ServerCertificateValidationCallback += ValidateRemoteCertificate;
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+            lock (HttpClientLock)
+            {
+                if (SharedHttpClient != null)
+                    return SharedHttpClient;
 
-            HttpClient httpClient = new HttpClient();
-            httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
-            httpClient.Timeout = TimeSpan.FromSeconds(30);
-            return httpClient;
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
+
+                HttpClientHandler handler = new HttpClientHandler();
+                handler.CookieContainer = new CookieContainer();
+                handler.UseCookies = true;
+                handler.AllowAutoRedirect = true;
+                handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+                HttpClient httpClient = new HttpClient(handler);
+                httpClient.Timeout = TimeSpan.FromSeconds(30);
+                httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+                httpClient.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+                httpClient.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.9");
+                httpClient.DefaultRequestHeaders.Add("Referer", "https://www.wowhead.com/wotlk");
+                httpClient.DefaultRequestHeaders.Add("Upgrade-Insecure-Requests", "1");
+                httpClient.DefaultRequestHeaders.Add("sec-ch-ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"");
+                httpClient.DefaultRequestHeaders.Add("sec-ch-ua-mobile", "?0");
+                httpClient.DefaultRequestHeaders.Add("sec-ch-ua-platform", "\"Windows\"");
+                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Dest", "document");
+                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Mode", "navigate");
+                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
+                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-User", "?1");
+                SharedHttpClient = httpClient;
+                return SharedHttpClient;
+            }
         }
 
         private static bool ValidateRemoteCertificate(object sender, X509Certificate cert, X509Chain chain, SslPolicyErrors error)
@@ -184,29 +218,68 @@ namespace WowHeadParser
             if (webClient == null)
                 webClient = InitHttpClient();
 
-            LastFetchStatus = 0;
-            LastFetchError = "";
-            try
+            // One retry: the WAF sometimes answers the first hit
+            // with a challenge but lets the cookie-carrying second
+            // request through.
+            for (int attempt = 0; attempt < 2; ++attempt)
             {
-                using (HttpResponseMessage response = webClient.GetAsync(url).Result)
+                LastFetchStatus = 0;
+                LastFetchError = "";
+                LastFetchWasChallenge = false;
+                try
                 {
-                    LastFetchStatus = (int)response.StatusCode;
-                    using (HttpContent content = response.Content)
+                    using (HttpResponseMessage response = webClient.GetAsync(url).Result)
                     {
-                        String html = content.ReadAsStringAsync().Result;
-                        if (!response.IsSuccessStatusCode)
-                            LastFetchError = "HTTP " + LastFetchStatus + " " + response.ReasonPhrase;
-                        return html ?? "";
+                        LastFetchStatus = (int)response.StatusCode;
+                        using (HttpContent content = response.Content)
+                        {
+                            String html = content.ReadAsStringAsync().Result ?? "";
+                            LastFetchWasChallenge = IsChallengePage(html);
+                            if (!response.IsSuccessStatusCode)
+                                LastFetchError = "HTTP " + LastFetchStatus + " " + response.ReasonPhrase;
+                            bool blocked = LastFetchStatus == 403 || LastFetchStatus == 429
+                                || LastFetchStatus == 503 || LastFetchWasChallenge;
+                            if (blocked && attempt == 0)
+                            {
+                                Thread.Sleep(2000);
+                                continue;
+                            }
+                            return html;
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    LastFetchError = ex.GetBaseException().Message;
+                    Console.Write(ex);
+                    return "";
+                }
             }
-            catch (Exception ex)
-            {
-                LastFetchError = ex.GetBaseException().Message;
-                Console.Write(ex);
-            }
-
             return "";
+        }
+
+        public static bool IsChallengePage(String html)
+        {
+            if (String.IsNullOrWhiteSpace(html))
+                return false;
+            String[] markers = {
+                "aws-waf", "awswaf", "challenge-platform", "cf-chl",
+                "Just a moment", "verify you are human",
+                "Verify you are human", "captcha-delivery",
+                "px-captcha", "datadome",
+            };
+            foreach (String marker in markers)
+                if (html.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            return false;
+        }
+
+        // True when Wowhead did not serve the real page: any HTTP
+        // error or an anti-bot challenge. Callers must report this
+        // instead of "unexpected page format".
+        public static bool IsFetchBlocked(String html)
+        {
+            return LastFetchStatus >= 400 || LastFetchWasChallenge || IsChallengePage(html);
         }
 
         public static bool IsNotFoundPage(String html)
@@ -218,24 +291,108 @@ namespace WowHeadParser
                 || html.IndexOf("Page Not Found", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        // Wowhead Gatherer type numbers used in
+        // WH.Gatherer.addData(type, locale, { "id": {...} }).
+        private static int GathererTypeFor(String typeOrCollection)
+        {
+            switch (typeOrCollection)
+            {
+                case "npc": case "g_npcs": return 1;
+                case "object": case "g_objects": return 2;
+                case "item": case "g_items": return 3;
+                case "spell": case "g_spells": return 4;
+                case "quest": case "g_quests": return 5;
+                case "zone": case "g_zones": return 7;
+                default: return 0;
+            }
+        }
+
+        private static String CollectionFor(String type)
+        {
+            switch (type)
+            {
+                case "npc": return "g_npcs";
+                case "object": return "g_objects";
+                case "item": return "g_items";
+                case "spell": return "g_spells";
+                case "quest": return "g_quests";
+                case "zone": return "g_zones";
+                default: return "";
+            }
+        }
+
         public static bool HasEntityLink(String html, String type, int id)
         {
-            return !String.IsNullOrEmpty(html) && Regex.IsMatch(html,
-                "/" + Regex.Escape(type) + "=" + id + "(?![0-9])");
+            if (String.IsNullOrEmpty(html))
+                return false;
+            // Canonical/og links: /wotlk/item=49623/shadowmourne,
+            // also bare item=49623 in embedded JSON/markup.
+            if (Regex.IsMatch(html, Regex.Escape(type) + "=" + id + "(?![0-9])"))
+                return true;
+            String collection = CollectionFor(type);
+            if (collection != "" && html.IndexOf(collection + "[" + id + "]", StringComparison.Ordinal) >= 0)
+                return true;
+            return ExtractGathererData(html, type, id) != null;
         }
 
         public static String DescribeFetchFailure(String url)
         {
-            if (!String.IsNullOrEmpty(LastFetchError))
-                return "could not load " + url + " (" + LastFetchError + ")";
             if (LastFetchStatus == 404)
                 return "Wowhead page not found: " + url + " (check the selected type and ID)";
+            if (LastFetchWasChallenge || LastFetchStatus == 403 || LastFetchStatus == 429 || LastFetchStatus == 503)
+                return "Wowhead blocked the request (HTTP " + LastFetchStatus +
+                    ", anti-bot challenge): " + url +
+                    " - open the page once in your browser, wait a minute and parse again";
+            if (!String.IsNullOrEmpty(LastFetchError))
+                return "could not load " + url + " (" + LastFetchError + ")";
             return "Wowhead page not found or empty: " + url + " (check the selected type and ID)";
         }
 
+        // Current pages ship entity records as
+        // WH.Gatherer.addData(3, 0, {"49623":{...}}) instead of
+        // g_items[49623]. Extract that record, normalizing
+        // name_enus/tag_enus/description_enus to name/tag/description.
+        public static String ExtractGathererData(String html, String typeOrCollection, int id)
+        {
+            int gathererType = GathererTypeFor(typeOrCollection);
+            if (String.IsNullOrEmpty(html) || gathererType == 0)
+                return null;
+
+            MatchCollection blocks = Regex.Matches(html,
+                "Gatherer\\.addData\\(\\s*" + gathererType + "\\s*,\\s*\\d+\\s*,");
+            foreach (Match block in blocks)
+            {
+                int from = block.Index + block.Length;
+                int next = html.IndexOf("Gatherer.addData", from, StringComparison.Ordinal);
+                int limit = next >= 0 ? next : html.Length;
+                String[] keys = { "\"" + id + "\":", "'" + id + "':", id + ":" };
+                foreach (String key in keys)
+                {
+                    int at = html.IndexOf(key, from, StringComparison.Ordinal);
+                    if (at < 0 || at >= limit)
+                        continue;
+                    int start = html.IndexOf('{', at + key.Length);
+                    if (start < 0 || start >= limit || start - at > key.Length + 8)
+                        continue;
+                    String record = ExtractBalanced(html, start, '{', '}');
+                    if (record == null)
+                        continue;
+                    if (record.IndexOf("\"name\"", StringComparison.Ordinal) < 0)
+                        record = Regex.Replace(record, "([\"'])name_[a-z]{4}\\1\\s*:", "\"name\":");
+                    if (record.IndexOf("\"tag\"", StringComparison.Ordinal) < 0)
+                        record = Regex.Replace(record, "([\"'])tag_[a-z]{4}\\1\\s*:", "\"tag\":");
+                    if (record.IndexOf("\"description\"", StringComparison.Ordinal) < 0)
+                        record = Regex.Replace(record, "([\"'])description_[a-z]{4}\\1\\s*:", "\"description\":");
+                    return record;
+                }
+            }
+            return null;
+        }
+
         // Entity data has appeared as $.extend(g_npcs[ID], {...}),
-        // g_npcs[ID] = {...} and g_npcs.add(ID, {...}). Extract the
-        // balanced object instead of a greedy regex to end of line.
+        // g_npcs[ID] = {...}, g_npcs.add(ID, {...}) and, on
+        // current pages, only inside WH.Gatherer.addData(...).
+        // Extract the balanced object instead of a greedy regex.
         public static String ExtractEntityData(String html, String collection, int id)
         {
             if (String.IsNullOrEmpty(html))
@@ -255,7 +412,7 @@ namespace WowHeadParser
                 if (start >= 0 && start - at < anchor.Length + 16)
                     return ExtractBalanced(html, start, '{', '}');
             }
-            return null;
+            return ExtractGathererData(html, collection, id);
         }
 
         public static String GetWowheadUrl(String type, String id)
@@ -266,12 +423,15 @@ namespace WowHeadParser
                 return Entities.Entity.GetWowheadBaseUrl() + "/" + id;
         }
 
-        // Current Wowhead pages embed listview rows in three shapes:
+        // Current Wowhead pages embed listview rows in several
+        // shapes:
         //   g_listviews.drops.data = [ ... ];
-        //   g_listviews['drops'] = {template: 'item', data: [ ... ]};
-        //   new Listview({template: 'item', id: 'drops', ..., data: [ ... ]});
-        // Extract the data array for one listview id, whichever shape
-        // the page uses. Returns null when the listview is absent.
+        //   g_listviews['dropped-by'] = {template: 'npc', ..., data: [ ... ]};
+        //   new Listview({template: 'npc', id: 'dropped-by', ..., data: [ ... ]});
+        //   JSON script: {"id":"dropped-by", ..., "data":[ ... ]}
+        // The data array can sit far behind the id (long column
+        // config), so search a wide window but stop if another
+        // listview id starts first. Returns null when absent.
         public static String ExtractListviewData(String html, String id)
         {
             if (String.IsNullOrEmpty(html))
@@ -280,10 +440,14 @@ namespace WowHeadParser
             String[] anchors =
             {
                 "g_listviews." + id + ".data",
+                "g_listviews['" + id + "'].data",
+                "g_listviews[\"" + id + "\"].data",
                 "g_listviews['" + id + "']",
                 "g_listviews[\"" + id + "\"]",
                 "id: '" + id + "'",
                 "id: \"" + id + "\"",
+                "\"id\":\"" + id + "\"",
+                "\"id\": \"" + id + "\"",
             };
 
             foreach (String anchor in anchors)
@@ -291,21 +455,39 @@ namespace WowHeadParser
                 int at = html.IndexOf(anchor, StringComparison.Ordinal);
                 while (at >= 0)
                 {
-                    int dataAt = html.IndexOf("data:", at, StringComparison.Ordinal);
-                    int dataEq = html.IndexOf("data =", at, StringComparison.Ordinal);
-                    int start = -1;
-                    if (anchor.EndsWith(".data") && dataEq >= 0 && dataEq - at < 8)
-                        start = html.IndexOf('[', dataEq);
-                    else if (dataAt >= 0 && dataAt - at < 600)
-                        start = html.IndexOf('[', dataAt);
-
-                    if (start >= 0)
+                    int searchFrom = at + anchor.Length;
+                    int windowEnd = Math.Min(html.Length, searchFrom + 8000);
+                    int dataAt = -1;
+                    foreach (String dataKey in new String[] { "data:", "\"data\":", "data =" })
                     {
-                        String array = ExtractBalanced(html, start, '[', ']');
-                        if (array != null)
-                            return array;
+                        int found = html.IndexOf(dataKey, searchFrom, StringComparison.Ordinal);
+                        if (found >= 0 && found < windowEnd && (dataAt < 0 || found < dataAt))
+                            dataAt = found;
                     }
-                    at = html.IndexOf(anchor, at + anchor.Length, StringComparison.Ordinal);
+
+                    if (dataAt >= 0)
+                    {
+                        // Another listview starting before this data
+                        // array means the data belongs to that one.
+                        int nextId = -1;
+                        foreach (String idKey in new String[] { "id: '", "id: \"", "\"id\":\"" })
+                        {
+                            int found = html.IndexOf(idKey, searchFrom, StringComparison.Ordinal);
+                            if (found >= 0 && (nextId < 0 || found < nextId))
+                                nextId = found;
+                        }
+                        if (nextId < 0 || dataAt < nextId)
+                        {
+                            int start = html.IndexOf('[', dataAt);
+                            if (start >= 0 && start < windowEnd)
+                            {
+                                String array = ExtractBalanced(html, start, '[', ']');
+                                if (array != null)
+                                    return array;
+                            }
+                        }
+                    }
+                    at = html.IndexOf(anchor, searchFrom, StringComparison.Ordinal);
                 }
             }
             return null;
@@ -325,7 +507,22 @@ namespace WowHeadParser
             match = Regex.Match(html,
                 "new Listview\\(\\{template:\\s*'([^']+)',\\s*id:\\s*['\"]" +
                 Regex.Escape(id) + "['\"]");
-            return match.Success ? match.Groups[1].Value : null;
+            if (match.Success)
+                return match.Groups[1].Value;
+
+            // JSON script shape: {"id":"starts","template":"npc",...}
+            // in either key order, close to the id.
+            int at = html.IndexOf("\"" + id + "\"", StringComparison.Ordinal);
+            while (at >= 0)
+            {
+                int from = Math.Max(0, at - 300);
+                String window = html.Substring(from, Math.Min(900, html.Length - from));
+                match = Regex.Match(window, "\"template\"\\s*:\\s*\"([^\"]+)\"");
+                if (match.Success)
+                    return match.Groups[1].Value;
+                at = html.IndexOf("\"" + id + "\"", at + id.Length + 2, StringComparison.Ordinal);
+            }
+            return null;
         }
 
         public static int ExtractListviewTotalCount(String html, String id)

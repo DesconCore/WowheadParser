@@ -48,7 +48,7 @@ namespace WowHeadParser.Entities
                 m_data.id = id;
 
             String zoneHTML = Tools.GetHtmlFromWowhead(GetWowheadUrl());
-            if (String.IsNullOrWhiteSpace(zoneHTML) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(zoneHTML))
+            if (String.IsNullOrWhiteSpace(zoneHTML) || Tools.IsFetchBlocked(zoneHTML) || Tools.IsNotFoundPage(zoneHTML))
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
             m_itemMaxCount = Tools.ExtractListviewTotalCount(zoneHTML, "fishing");

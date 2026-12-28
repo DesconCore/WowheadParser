@@ -153,7 +153,7 @@ namespace WowHeadParser.Entities
             bool optionSelected = false;
             String creatureHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl(), webClient);
 
-            if (String.IsNullOrWhiteSpace(creatureHtml) || Tools.LastFetchStatus == 404 || Tools.IsNotFoundPage(creatureHtml))
+            if (String.IsNullOrWhiteSpace(creatureHtml) || Tools.IsFetchBlocked(creatureHtml) || Tools.IsNotFoundPage(creatureHtml))
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
             bool entityFound = Tools.HasEntityLink(creatureHtml, "npc", m_creatureTemplateData.id);
