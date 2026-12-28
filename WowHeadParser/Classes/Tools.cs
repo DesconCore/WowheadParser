@@ -157,7 +157,12 @@ namespace WowHeadParser
         [ThreadStatic] public static bool LastFetchWasChallenge;
 
         private static HttpClient SharedHttpClient;
+        private static CookieContainer SharedCookies;
         private static readonly object HttpClientLock = new object();
+        private static readonly object FetchLock = new object();
+        private static readonly object SessionLock = new object();
+        private static DateTime LastRequestUtc = DateTime.MinValue;
+        private static bool SessionWarmedUp;
 
         // One shared client with cookies + compression and full
         // browser headers. Wowhead sits behind an anti-bot WAF:
@@ -174,26 +179,43 @@ namespace WowHeadParser
 
                 ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
 
+                // Measured Wowhead/AWS WAF behaviour: browser-shaped
+                // headers but NO cookie at all -> HTTP 202 carrying
+                // window.gokuProps (the silent JavaScript challenge,
+                // which HttpClient cannot run); headers plus any
+                // cookie -> HTTP 200 with the real page. So never
+                // send the first request cookieless: seed a harmless
+                // first-party preference cookie. Real cookies the
+                // site sets (including aws-waf-token) are stored in
+                // the same container and sent from then on.
+                SharedCookies = new CookieContainer();
+                try
+                {
+                    SharedCookies.Add(new Uri("https://www.wowhead.com/"),
+                        new Cookie("comments_sort", "0", "/", ".wowhead.com"));
+                }
+                catch (Exception) { }
+
                 HttpClientHandler handler = new HttpClientHandler();
-                handler.CookieContainer = new CookieContainer();
+                handler.CookieContainer = SharedCookies;
                 handler.UseCookies = true;
                 handler.AllowAutoRedirect = true;
                 handler.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
 
                 HttpClient httpClient = new HttpClient(handler);
                 httpClient.Timeout = TimeSpan.FromSeconds(30);
+                // Only headers that are true for every request go
+                // here. Accept / Referer / Sec-Fetch-* differ between
+                // a page navigation and the tooltip JSON API, and
+                // sending document/navigate headers to the JSON host
+                // (or same-origin with no real navigation) is exactly
+                // the kind of mismatch the WAF challenges with 202.
+                // FetchWowheadOnce sets those per request.
                 httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-                httpClient.DefaultRequestHeaders.Add("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
                 httpClient.DefaultRequestHeaders.Add("Accept-Language", "en-US,en;q=0.9");
-                httpClient.DefaultRequestHeaders.Add("Referer", "https://www.wowhead.com/wotlk");
-                httpClient.DefaultRequestHeaders.Add("Upgrade-Insecure-Requests", "1");
                 httpClient.DefaultRequestHeaders.Add("sec-ch-ua", "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"");
                 httpClient.DefaultRequestHeaders.Add("sec-ch-ua-mobile", "?0");
                 httpClient.DefaultRequestHeaders.Add("sec-ch-ua-platform", "\"Windows\"");
-                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Dest", "document");
-                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Mode", "navigate");
-                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-Site", "same-origin");
-                httpClient.DefaultRequestHeaders.Add("Sec-Fetch-User", "?1");
                 SharedHttpClient = httpClient;
                 return SharedHttpClient;
             }
@@ -214,49 +236,132 @@ namespace WowHeadParser
             return false;
         }
 
+        // Visit the WotLK front page once per process (or again
+        // after a 202, when the WAF token may have expired: its
+        // immunity time is 300s by default) so the shared cookie
+        // container holds whatever the site sets, instead of the
+        // first entity request arriving as a stranger.
+        private static void EnsureWowheadSession(HttpClient webClient, bool force)
+        {
+            lock (SessionLock)
+            {
+                if (SessionWarmedUp && !force)
+                    return;
+                SessionWarmedUp = true;
+                FetchWowheadOnce("https://www.wowhead.com/wotlk", webClient, false);
+            }
+        }
+
         private static String FetchWowheadOnce(String url, HttpClient webClient)
+        {
+            return FetchWowheadOnce(url, webClient, true);
+        }
+
+        private static String FetchWowheadOnce(String url, HttpClient webClient, bool allowRetry)
         {
             if (webClient == null)
                 webClient = InitHttpClient();
 
-            // One retry: the WAF sometimes answers the first hit
-            // with a challenge but lets the cookie-carrying second
-            // request through.
-            for (int attempt = 0; attempt < 2; ++attempt)
+            // Serialize every Wowhead request and keep at least
+            // 1.5s between them. Range mode runs 4 workers and the
+            // fallbacks used to fire up to 8 rapid hits per entity
+            // (page + dataEnv + tooltip + xml, each retried), which
+            // is what trips the WAF rate rules in the first place.
+            lock (FetchLock)
             {
-                LastFetchStatus = 0;
-                LastFetchError = "";
-                LastFetchWasChallenge = false;
-                try
+                int maxAttempts = allowRetry ? 3 : 1;
+                for (int attempt = 0; attempt < maxAttempts; ++attempt)
                 {
-                    using (HttpResponseMessage response = webClient.GetAsync(url).Result)
+                    TimeSpan sinceLast = DateTime.UtcNow - LastRequestUtc;
+                    if (sinceLast.TotalMilliseconds < 1500)
+                        Thread.Sleep(1500 - (int)sinceLast.TotalMilliseconds);
+
+                    LastFetchStatus = 0;
+                    LastFetchError = "";
+                    LastFetchWasChallenge = false;
+                    try
                     {
-                        LastFetchStatus = (int)response.StatusCode;
-                        using (HttpContent content = response.Content)
+                        bool isTooltip = url.IndexOf("nether.wowhead.com", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool isXml = url.IndexOf("?xml", StringComparison.OrdinalIgnoreCase) >= 0
+                            || url.IndexOf("&xml", StringComparison.OrdinalIgnoreCase) >= 0;
+                        using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url))
                         {
-                            String html = content.ReadAsStringAsync().Result ?? "";
-                            LastFetchWasChallenge = IsChallengePage(html);
-                            if (!response.IsSuccessStatusCode)
-                                LastFetchError = "HTTP " + LastFetchStatus + " " + response.ReasonPhrase;
-                            bool blocked = LastFetchStatus == 403 || LastFetchStatus == 429
-                                || LastFetchStatus == 503 || LastFetchWasChallenge;
-                            if (blocked && attempt == 0)
+                            if (isTooltip)
                             {
-                                Thread.Sleep(2000);
-                                continue;
+                                request.Headers.TryAddWithoutValidation("Accept", "application/json, text/javascript, */*; q=0.01");
+                                request.Headers.TryAddWithoutValidation("Referer", "https://www.wowhead.com/wotlk");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-site");
                             }
-                            return html;
+                            else if (isXml)
+                            {
+                                request.Headers.TryAddWithoutValidation("Accept", "application/xml, text/xml, */*; q=0.01");
+                                request.Headers.TryAddWithoutValidation("Referer", "https://www.wowhead.com/wotlk");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "empty");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "cors");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+                            }
+                            else
+                            {
+                                // A typed/bookmarked navigation: no
+                                // Referer, Sec-Fetch-Site: none.
+                                request.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8");
+                                request.Headers.TryAddWithoutValidation("Upgrade-Insecure-Requests", "1");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Dest", "document");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Mode", "navigate");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "none");
+                                request.Headers.TryAddWithoutValidation("Sec-Fetch-User", "?1");
+                            }
+
+                            LastRequestUtc = DateTime.UtcNow;
+                            using (HttpResponseMessage response = webClient.SendAsync(request).Result)
+                            {
+                                LastFetchStatus = (int)response.StatusCode;
+                                using (HttpContent content = response.Content)
+                                {
+                                    String html = content.ReadAsStringAsync().Result ?? "";
+                                    LastFetchWasChallenge = IsChallengePage(html);
+                                    IEnumerable<String> wafAction;
+                                    if (response.Headers.TryGetValues("x-amzn-waf-action", out wafAction))
+                                        LastFetchWasChallenge = true;
+                                    // 202 is a *success* status carrying
+                                    // the silent JS challenge and 405 is
+                                    // the CAPTCHA variant; neither is
+                                    // entity data, whatever the body says.
+                                    if (LastFetchStatus == 202 || LastFetchStatus == 405)
+                                        LastFetchWasChallenge = true;
+                                    if (!response.IsSuccessStatusCode || LastFetchWasChallenge)
+                                        LastFetchError = "HTTP " + LastFetchStatus + " " + response.ReasonPhrase;
+
+                                    bool rateLimited = LastFetchStatus == 429 || LastFetchStatus == 503;
+                                    bool blocked = LastFetchWasChallenge
+                                        || LastFetchStatus == 403 || rateLimited;
+                                    if (blocked && attempt + 1 < maxAttempts)
+                                    {
+                                        // Challenge/403: one retry, the
+                                        // response may have set a cookie
+                                        // that lets the next hit through.
+                                        // Rate limit: back off longer.
+                                        if (!rateLimited && attempt >= 1)
+                                            return html;
+                                        Thread.Sleep(rateLimited ? (attempt == 0 ? 5000 : 10000) : 3000);
+                                        continue;
+                                    }
+                                    return html;
+                                }
+                            }
                         }
                     }
+                    catch (Exception ex)
+                    {
+                        LastFetchError = ex.GetBaseException().Message;
+                        Console.Write(ex);
+                        return "";
+                    }
                 }
-                catch (Exception ex)
-                {
-                    LastFetchError = ex.GetBaseException().Message;
-                    Console.Write(ex);
-                    return "";
-                }
+                return "";
             }
-            return "";
         }
 
 
@@ -281,6 +386,7 @@ namespace WowHeadParser
             if (webClient == null)
                 webClient = InitHttpClient();
 
+            EnsureWowheadSession(webClient, false);
             String html = FetchWowheadOnce(url, webClient);
             String type;
             int id;
@@ -288,6 +394,18 @@ namespace WowHeadParser
                 return html;
             if (IsUsableEntityPage(html, type, id))
                 return html;
+            if (IsFetchBlocked(html))
+            {
+                // 202/403 on the page itself: the WAF token may be
+                // missing or expired. Re-visit the front page to
+                // refresh cookies, then try the entity once more.
+                EnsureWowheadSession(webClient, true);
+                String retryHtml = FetchWowheadOnce(url, webClient, false);
+                if (IsUsableEntityPage(retryHtml, type, id))
+                    return retryHtml;
+                if (IsFetchBlocked(retryHtml))
+                    html = retryHtml;
+            }
             // A real 404 means the entity does not exist; the
             // other formats would only repeat that.
             if (LastFetchStatus == 404 || IsNotFoundPage(html))
@@ -297,11 +415,21 @@ namespace WowHeadParser
             bool primaryChallenge = LastFetchWasChallenge;
             String primaryError = LastFetchError;
 
+            // When www.wowhead.com itself is challenging us (202),
+            // the dataEnv and &xml formats live on the same host
+            // behind the same WAF: asking again only adds rapid
+            // hits and makes the block worse. Go straight to the
+            // tooltip host in that case.
+            bool hostBlocked = IsFetchBlocked(html);
+
             // Format 1: full page, Wrath data environment.
-            String dataEnvUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "dataEnv=6";
-            String dataEnvHtml = FetchWowheadOnce(dataEnvUrl, webClient);
-            if (IsUsableEntityPage(dataEnvHtml, type, id))
-                return dataEnvHtml;
+            if (!hostBlocked)
+            {
+                String dataEnvUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "dataEnv=6";
+                String dataEnvHtml = FetchWowheadOnce(dataEnvUrl, webClient);
+                if (IsUsableEntityPage(dataEnvHtml, type, id))
+                    return dataEnvHtml;
+            }
 
             // Format 2: tooltip JSON API (different host).
             String tooltipUrl = "https://nether.wowhead.com/wotlk/tooltip/" + type + "/" + id + "?locale=0";
@@ -315,9 +443,9 @@ namespace WowHeadParser
                 return synthesized;
             }
 
-            // Format 3: legacy XML.
-            String xmlUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "xml";
-            String xml = FetchWowheadOnce(xmlUrl, webClient);
+            // Format 3: legacy XML (same host, skip when blocked).
+            String xml = hostBlocked ? "" :
+                FetchWowheadOnce(url + (url.IndexOf('?') >= 0 ? "&" : "?") + "xml", webClient);
             synthesized = SynthesizePageFromXml(xml, type, id);
             if (synthesized != null)
             {
@@ -443,6 +571,7 @@ namespace WowHeadParser
             if (String.IsNullOrWhiteSpace(html))
                 return false;
             String[] markers = {
+                "gokuProps", "challenge.js", "token.awswaf.com",
                 "aws-waf", "awswaf", "challenge-platform", "cf-chl",
                 "Just a moment", "verify you are human",
                 "Verify you are human", "captcha-delivery",
@@ -459,7 +588,8 @@ namespace WowHeadParser
         // instead of "unexpected page format".
         public static bool IsFetchBlocked(String html)
         {
-            return LastFetchStatus >= 400 || LastFetchWasChallenge || IsChallengePage(html);
+            return LastFetchStatus >= 400 || LastFetchStatus == 202
+                || LastFetchWasChallenge || IsChallengePage(html);
         }
 
         public static bool IsNotFoundPage(String html)
@@ -519,10 +649,11 @@ namespace WowHeadParser
         {
             if (LastFetchStatus == 404)
                 return "Wowhead page not found: " + url + " (check the selected type and ID)";
-            if (LastFetchWasChallenge || LastFetchStatus == 403 || LastFetchStatus == 429 || LastFetchStatus == 503)
+            if (LastFetchWasChallenge || LastFetchStatus == 202 || LastFetchStatus == 403
+                || LastFetchStatus == 405 || LastFetchStatus == 429 || LastFetchStatus == 503)
                 return "Wowhead blocked the request (HTTP " + LastFetchStatus +
                     ", anti-bot challenge): " + url +
-                    " - open the page once in your browser, wait a minute and parse again";
+                    " - wait a few minutes, open the page once in your browser, then parse again (one ID at a time)";
             if (!String.IsNullOrEmpty(LastFetchError))
                 return "could not load " + url + " (" + LastFetchError + ")";
             return "Wowhead page not found or empty: " + url + " (check the selected type and ID)";
