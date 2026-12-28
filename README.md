@@ -48,3 +48,13 @@ Design is not final *(is it ever?)*.
 
 ![Main Window](imgs/main.png)
 ![Creature Window](imgs/creature.png)
+
+## Building
+
+Open `WowHeadParser.sln` in **Visual Studio 2022** and build
+(Debug or Release, Any CPU). The project targets
+**.NET Framework 4.7.2** (WinForms), so the
+".NET desktop development" workload with the .NET Framework 4.7.2
+targeting pack is required. No NuGet restore is needed:
+`Newtonsoft.Json.dll` is referenced directly from the project
+folder.
