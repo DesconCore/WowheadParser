@@ -430,7 +430,7 @@ namespace WowHeadParser
         private static String ExtractXmlTag(String xml, String tag)
         {
             Match match = Regex.Match(xml,
-                "<" + tag + "(?:\\s[^>]*)?>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</" + tag + ">",
+                "<" + tag + "(?:\\s[^>]*)?>(?:<!\\[CDATA\\[)?(.*?)(?:\\]\\]>)?</" + tag + ">",
                 RegexOptions.Singleline);
             if (!match.Success)
                 return null;
