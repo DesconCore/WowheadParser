@@ -10,6 +10,7 @@ using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Newtonsoft.Json.Linq;
 
 namespace WowHeadParser
 {
@@ -213,7 +214,7 @@ namespace WowHeadParser
             return false;
         }
 
-        public static String GetHtmlFromWowhead(String url, HttpClient webClient = null)
+        private static String FetchWowheadOnce(String url, HttpClient webClient)
         {
             if (webClient == null)
                 webClient = InitHttpClient();
@@ -256,6 +257,185 @@ namespace WowHeadParser
                 }
             }
             return "";
+        }
+
+
+        // Other Wowhead formats, tried in order when the normal
+        // page is blocked or comes back in an unexpected format:
+        //   1. the same page with ?dataEnv=6 (Wrath data
+        //      environment) - still a full page, listviews kept;
+        //   2. the tooltip JSON API on nether.wowhead.com
+        //      (/wotlk/tooltip/<type>/<id>) - name/quality/icon/
+        //      tooltip only, no listviews;
+        //   3. the legacy &xml format (<type>=<id>&xml) - same
+        //      fields as the tooltip, in XML.
+        // Formats 2 and 3 are converted into a small page in the
+        // shape the extractors already understand
+        // (WH.Gatherer.addData), so entity name/locale parsing
+        // works even when the full page cannot be read. Loot /
+        // vendor / quest listviews only exist on the full page:
+        // with a tooltip fallback those options simply generate
+        // no SQL instead of failing as "unexpected format".
+        public static String GetHtmlFromWowhead(String url, HttpClient webClient = null)
+        {
+            if (webClient == null)
+                webClient = InitHttpClient();
+
+            String html = FetchWowheadOnce(url, webClient);
+            String type;
+            int id;
+            if (!TryParseEntityUrl(url, out type, out id))
+                return html;
+            if (IsUsableEntityPage(html, type, id))
+                return html;
+            // A real 404 means the entity does not exist; the
+            // other formats would only repeat that.
+            if (LastFetchStatus == 404 || IsNotFoundPage(html))
+                return html;
+
+            int primaryStatus = LastFetchStatus;
+            bool primaryChallenge = LastFetchWasChallenge;
+            String primaryError = LastFetchError;
+
+            // Format 1: full page, Wrath data environment.
+            String dataEnvUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "dataEnv=6";
+            String dataEnvHtml = FetchWowheadOnce(dataEnvUrl, webClient);
+            if (IsUsableEntityPage(dataEnvHtml, type, id))
+                return dataEnvHtml;
+
+            // Format 2: tooltip JSON API (different host).
+            String tooltipUrl = "https://nether.wowhead.com/wotlk/tooltip/" + type + "/" + id + "?locale=0";
+            String tooltipJson = FetchWowheadOnce(tooltipUrl, webClient);
+            String synthesized = SynthesizePageFromTooltipJson(tooltipJson, type, id);
+            if (synthesized != null)
+            {
+                LastFetchStatus = 200;
+                LastFetchWasChallenge = false;
+                LastFetchError = "";
+                return synthesized;
+            }
+
+            // Format 3: legacy XML.
+            String xmlUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "xml";
+            String xml = FetchWowheadOnce(xmlUrl, webClient);
+            synthesized = SynthesizePageFromXml(xml, type, id);
+            if (synthesized != null)
+            {
+                LastFetchStatus = 200;
+                LastFetchWasChallenge = false;
+                LastFetchError = "";
+                return synthesized;
+            }
+
+            // Nothing worked: report the original page failure,
+            // not the last fallback's.
+            LastFetchStatus = primaryStatus;
+            LastFetchWasChallenge = primaryChallenge;
+            LastFetchError = primaryError;
+            return html;
+        }
+
+        // True when GetHtmlFromWowhead fell back to the tooltip
+        // JSON / XML format: only name/quality/icon are known,
+        // template fields such as level/type/family are not.
+        public static bool IsFallbackFormatPage(String html)
+        {
+            return !String.IsNullOrEmpty(html)
+                && html.IndexOf("WowheadParser fallback format:", StringComparison.Ordinal) >= 0;
+        }
+
+        private static bool TryParseEntityUrl(String url, out String type, out int id)
+        {
+            type = "";
+            id = 0;
+            if (String.IsNullOrEmpty(url))
+                return false;
+            Match match = Regex.Match(url, "/(item|npc|object|quest|zone|spell)=([0-9]+)");
+            if (!match.Success)
+                return false;
+            type = match.Groups[1].Value;
+            return Int32.TryParse(match.Groups[2].Value, out id);
+        }
+
+        private static bool IsUsableEntityPage(String html, String type, int id)
+        {
+            if (String.IsNullOrWhiteSpace(html) || IsFetchBlocked(html) || IsNotFoundPage(html))
+                return false;
+            return HasEntityLink(html, type, id)
+                || html.IndexOf("g_listviews", StringComparison.Ordinal) >= 0
+                || html.IndexOf("Gatherer.addData", StringComparison.Ordinal) >= 0;
+        }
+
+        // Build the minimal page shape the extractors expect from
+        // a name/quality/icon/tooltip record.
+        private static String SynthesizeEntityPage(String format, String type, int id,
+            String name, String quality, String icon, String tooltipHtml)
+        {
+            if (String.IsNullOrWhiteSpace(name))
+                return null;
+            int gathererType = GathererTypeFor(type);
+            JObject record = new JObject();
+            record["id"] = id;
+            record["name"] = name;
+            int qualityValue;
+            if (!String.IsNullOrEmpty(quality) && Int32.TryParse(quality, out qualityValue))
+                record["quality"] = qualityValue;
+            if (!String.IsNullOrEmpty(icon))
+                record["icon"] = icon;
+            JObject byId = new JObject();
+            byId[id.ToString()] = record;
+            return "<!-- WowheadParser fallback format: " + format + " -->\n"
+                + "<a href=\"/wotlk/" + type + "=" + id + "\">" + name + "</a>\n"
+                + "WH.Gatherer.addData(" + gathererType + ", 0, " + byId.ToString(Newtonsoft.Json.Formatting.None) + ");\n"
+                + (tooltipHtml ?? "");
+        }
+
+        private static String SynthesizePageFromTooltipJson(String json, String type, int id)
+        {
+            if (String.IsNullOrWhiteSpace(json) || IsChallengePage(json))
+                return null;
+            try
+            {
+                JObject data = JObject.Parse(json);
+                if (data["error"] != null)
+                    return null;
+                return SynthesizeEntityPage("tooltip-json", type, id,
+                    (String)data["name"],
+                    data["quality"] != null ? data["quality"].ToString() : null,
+                    (String)data["icon"],
+                    (String)data["tooltip"]);
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        private static String SynthesizePageFromXml(String xml, String type, int id)
+        {
+            if (String.IsNullOrWhiteSpace(xml) || IsChallengePage(xml))
+                return null;
+            String name = ExtractXmlTag(xml, "name");
+            if (String.IsNullOrWhiteSpace(name))
+                return null;
+            // XML quality is <quality id="5">Legendary</quality>:
+            // the numeric id is what the parsers expect.
+            Match qualityMatch = Regex.Match(xml, "<quality[^>]*id=\"([0-9]+)\"");
+            return SynthesizeEntityPage("xml", type, id, name,
+                qualityMatch.Success ? qualityMatch.Groups[1].Value : ExtractXmlTag(xml, "quality"),
+                ExtractXmlTag(xml, "icon"),
+                ExtractXmlTag(xml, "htmlTooltip"));
+        }
+
+        private static String ExtractXmlTag(String xml, String tag)
+        {
+            Match match = Regex.Match(xml,
+                "<" + tag + "(?:\\s[^>]*)?>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</" + tag + ">",
+                RegexOptions.Singleline);
+            if (!match.Success)
+                return null;
+            String value = match.Groups[1].Value.Trim();
+            return value == "" ? null : value;
         }
 
         public static bool IsChallengePage(String html)

@@ -152,6 +152,7 @@ namespace WowHeadParser.Entities
 
             bool optionSelected = false;
             String creatureHtml = Tools.GetHtmlFromWowhead(GetWowheadUrl(), webClient);
+            m_fromFallbackFormat = Tools.IsFallbackFormatPage(creatureHtml);
 
             if (String.IsNullOrWhiteSpace(creatureHtml) || Tools.IsFetchBlocked(creatureHtml) || Tools.IsNotFoundPage(creatureHtml))
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
@@ -508,8 +509,12 @@ namespace WowHeadParser.Entities
             if (m_creatureTemplateData.id == 0 || isError)
                 return returnSql;
 
-            // Creature Template
-            if (IsCheckboxChecked("template"))
+            // Creature Template. The tooltip/XML fallback format
+            // has no level/type/family: never write a template
+            // with zeros over the real one.
+            if (m_fromFallbackFormat && (IsCheckboxChecked("template") || IsCheckboxChecked("simple faction") || IsCheckboxChecked("money")))
+                returnSql += "-- Template/faction/money skipped: Wowhead full page could not be read, only the tooltip format (name only).\n";
+            if (!m_fromFallbackFormat && IsCheckboxChecked("template"))
             {
                 // AzerothCore: no modelid1 column; the display id
                 // lives in creature_template_model.
@@ -533,7 +538,7 @@ namespace WowHeadParser.Entities
             }
 
             // faction
-            if (IsCheckboxChecked("simple faction"))
+            if (!m_fromFallbackFormat && IsCheckboxChecked("simple faction"))
             {
                 SqlBuilder m_creatureFactionBuilder = new SqlBuilder("creature_template", "entry", SqlQueryType.Update);
                 m_creatureFactionBuilder.SetFieldsNames("faction");
@@ -543,7 +548,7 @@ namespace WowHeadParser.Entities
             }
 
             // Creature Template
-            if (IsCheckboxChecked("money"))
+            if (!m_fromFallbackFormat && IsCheckboxChecked("money"))
             {
                 SqlBuilder m_creatureMoneyBuilder = new SqlBuilder("creature_template", "entry", SqlQueryType.Update);
                 m_creatureMoneyBuilder.SetFieldsNames("mingold", "maxgold");
@@ -788,6 +793,7 @@ namespace WowHeadParser.Entities
         private bool m_isBoss;
         private int m_modelid;
         private String m_subname;
+        private bool m_fromFallbackFormat;
 
         protected CreatureTemplateParsing m_creatureTemplateData;
         protected NpcVendorParsing[] m_npcVendorDatas;
