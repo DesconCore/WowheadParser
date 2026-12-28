@@ -17,6 +17,7 @@ namespace Sql
         Insert,
         InsertIgnore,
         DeleteInsert,
+        DeleteInsertByPair,
         Max,
     }
 
@@ -178,6 +179,7 @@ namespace Sql
                 case SqlQueryType.Insert:
                 case SqlQueryType.InsertIgnore:
                 case SqlQueryType.DeleteInsert:
+                case SqlQueryType.DeleteInsertByPair:
                     return BuildReplaceInsertQuery();
                 default:
                     return string.Empty;
@@ -200,7 +202,7 @@ namespace Sql
                         if (!AllowNullValue && string.IsNullOrWhiteSpace(item[j]))
                             continue;
 
-                        contentInternal.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = '{1}', ", _fields[j], item[j]);
+                        contentInternal.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = '{1}', ", _fields[j], item[j].Replace("'", "''"));
                         notEmpty = true;
                     }
                     contentInternal.Remove(contentInternal.Length - 2, 2);
@@ -226,7 +228,7 @@ namespace Sql
                 StringBuilder tableValues   = new StringBuilder(1024);
                 StringBuilder tableUpdates  = new StringBuilder(1024);
 
-                tableNames.AppendFormat("INSERT INTO `{0}` ({1}, ", _tableName, _keyName);
+                tableNames.AppendFormat("INSERT INTO `{0}` (`{1}`, ", _tableName, _keyName);
                 tableValues.AppendFormat(") VALUES ({0}, ", item.Key);
                 tableUpdates.AppendFormat(") ON DUPLICATE KEY UPDATE ");  
                 for (int j = 0; j < item.Count; ++j)
@@ -234,9 +236,9 @@ namespace Sql
                     if (!AllowNullValue && string.IsNullOrWhiteSpace(item[j]))
                         continue;
 
-                    tableNames.AppendFormat(NumberFormatInfo.InvariantInfo, "{0}, ", _fields[j]);
+                    tableNames.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}`, ", _fields[j]);
                     tableValues.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", item[j].Replace("'", "''"));
-                    tableUpdates.AppendFormat(NumberFormatInfo.InvariantInfo, "{0} = VALUES({1}), ", _fields[j], _fields[j]);
+                    tableUpdates.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = VALUES(`{1}`), ", _fields[j], _fields[j]);
                     notEmpty = true;
                 }
 
@@ -272,11 +274,24 @@ namespace Sql
                     alreadyDoneEntry.Add(item.Key);
                 }
             }
+            else if (QueryType == SqlQueryType.DeleteInsertByPair)
+            {
+                // Delete only the exact key + first-field pairs being
+                // inserted, so unrelated rows (custom loot, vendor
+                // items with an ExtendedCost, ...) survive.
+                foreach (SqlItem item in _items)
+                {
+                    _content.AppendFormat("DELETE FROM `{0}` WHERE `{1}` = '{2}' AND `{3}` = '{4}';",
+                        _tableName, _keyName, item.Key, _fields[0],
+                        item[0].Replace("'", "''")).AppendLine();
+                }
+            }
 
             switch (QueryType)
             {
                 case SqlQueryType.Insert:
                 case SqlQueryType.DeleteInsert:
+                case SqlQueryType.DeleteInsertByPair:
                     _content.AppendFormat("INSERT INTO `{0}`", _tableName);
                     break;
                 case SqlQueryType.InsertIgnore:
@@ -306,7 +321,7 @@ namespace Sql
                 _content.AppendFormat("('{0}', ", item.Key);
                 for (int j = 0; j < item.Count; ++j)
                 {
-                    _content.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", item[j]);
+                    _content.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", item[j].Replace("'", "''"));
                 }
                 _content.Remove(_content.Length - 2, 2);
                 _content.AppendFormat("){0}", i < _items.Count - 1 ? "," : ";").AppendLine();

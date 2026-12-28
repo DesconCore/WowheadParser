@@ -37,6 +37,7 @@ namespace WowHeadParser.Entities
         {
             public int id;
             public int count;
+            public int outof;
             public int[] stack;
         }
 
@@ -45,6 +46,13 @@ namespace WowHeadParser.Entities
             public int id;
             public int count;
             public int outof;
+        }
+
+        public struct ItemSoldByTemplateParsing
+        {
+            public int id;
+            public int avail;
+            public dynamic cost;
         }
 
         public Item()
@@ -59,7 +67,7 @@ namespace WowHeadParser.Entities
 
         public override String GetWowheadUrl()
         {
-            return GetWowheadBaseUrl() + "/item=" + m_data.id + "&bonus=524";
+            return GetWowheadBaseUrl() + "/item=" + m_data.id;
         }
 
         public override bool ParseSingleJson(int id = 0)
@@ -95,18 +103,14 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("create item"))
             {
-                String itemSpellPattern = @"new Listview\(\{\n* *template: 'spell',\n* *id: 'reagent-for',\n* *name: WH.TERMS.reagentfor,\n* *tabs: 'tabsRelated',\n* *parent: 'lkljbjkb574',\n* *data: (.+),\n\}\);";
-
-                String itemSpellJSon = Tools.ExtractJsonFromWithPattern(itemHtml, itemSpellPattern);
+                String itemSpellJSon = Tools.ExtractListviewData(itemHtml, "reagent-for");
                 if (itemSpellJSon != null)
                 {
                     m_itemSpellDatas = JsonConvert.DeserializeObject<ItemSpellParsing[]>(itemSpellJSon);
                     optionSelected = true;
                 }
 
-                String itemCreatePattern = @"new Listview\(\{\n* *template: 'item',\n* *id: 'creates',\n* *name: WH.TERMS.creates,\n* *tabs: 'tabsRelated',\n* *parent: 'lkljbjkb574',\n* *sort:\['name'\],.*(?:\n)?.*data: (.+),\n\}\);";
-
-                String itemCreateJSon = Tools.ExtractJsonFromWithPattern(itemHtml, itemCreatePattern);
+                String itemCreateJSon = Tools.ExtractListviewData(itemHtml, "creates");
                 if (itemCreateJSon != null)
                 {
                     m_itemCreateItemDatas = JsonConvert.DeserializeObject<ItemCreateItemParsing[]>(itemCreateJSon);
@@ -116,11 +120,8 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot"))
             {
-                String itemLootTemplatePattern = @"new Listview\(\{\n* *template: 'item',\n* *id: 'contains',\n* *name: WH.TERMS.contains,\n* *tabs: 'tabsRelated',\n* *parent: 'lkljbjkb574',\n* *extraCols: \[Listview.extraCols.count, Listview.extraCols.percent\],\n* *sort:\['noteworthy', '-percent', 'name'\],\n* *computeDataFunc: Listview.funcBox.initLootTable,\n* *note: WH.sprintf\(WH.TERMS.itemopened_format, [0-9]+\),\n* *_totalCount: ([0-9]+),\n* *data: (.+),\n\}\);";
-
-                String lootMaxCountStr = Tools.ExtractJsonFromWithPattern(itemHtml, itemLootTemplatePattern, 0);
-                m_lootMaxCount = lootMaxCountStr != null ? Int32.Parse(lootMaxCountStr) : 0;
-                String itemLootTemplateJSon = Tools.ExtractJsonFromWithPattern(itemHtml, itemLootTemplatePattern, 1);
+                m_lootMaxCount = Tools.ExtractListviewTotalCount(itemHtml, "contains");
+                String itemLootTemplateJSon = Tools.ExtractListviewData(itemHtml, "contains");
                 if (itemLootTemplateJSon != null)
                 {
                     m_itemLootTemplateDatas = JsonConvert.DeserializeObject<ItemLootTemplateParsing[]>(itemLootTemplateJSon);
@@ -130,12 +131,20 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("dropped by"))
             {
-                String itemDroppedByPattern = @"new Listview\(\{\n* *template: 'npc',\n* *id: 'dropped-by',\n* *name: WH.TERMS.droppedby,\n* *tabs: 'tabsRelated',\n* *parent: 'lkljbjkb574',\n* *hiddenCols: \['type'\],\n* *extraCols: \[Listview.extraCols.count, Listview.extraCols.percent, Listview.extraCols.popularity\],\n* *sort: \['-percent', '-count', 'name'\],\n* *computeDataFunc: Listview.funcBox.initLootTable,\n* *data: (.+),\n\}\);";
-
-                String itemDroppedByJson = Tools.ExtractJsonFromWithPattern(itemHtml, itemDroppedByPattern);
+                String itemDroppedByJson = Tools.ExtractListviewData(itemHtml, "dropped-by");
                 if (itemDroppedByJson != null)
                 {
                     m_itemDroppedByDatas = JsonConvert.DeserializeObject<ItemDroppedByTemplateParsing[]>(itemDroppedByJson);
+                    optionSelected = true;
+                }
+            }
+
+            if (IsCheckboxChecked("sold by"))
+            {
+                String itemSoldByJson = Tools.ExtractListviewData(itemHtml, "sold-by");
+                if (itemSoldByJson != null)
+                {
+                    m_itemSoldByDatas = JsonConvert.DeserializeObject<ItemSoldByTemplateParsing[]>(itemSoldByJson);
                     optionSelected = true;
                 }
             }
@@ -159,7 +168,7 @@ namespace WowHeadParser.Entities
 
                 if (localeIndex >= 1 && localeIndex <= 10)
                 {
-                    SqlBuilder m_itemLocalesBuilder = new SqlBuilder("item_sparse_locale", "ID", SqlQueryType.InsertOrUpdate);
+                    SqlBuilder m_itemLocalesBuilder = new SqlBuilder("item_template_locale", "ID", SqlQueryType.InsertOrUpdate);
 
                     String locale = "";
 
@@ -173,33 +182,20 @@ namespace WowHeadParser.Entities
                         case 6:  locale = "esES"; break;
                         case 7:  locale = "esMX"; break;
                         case 8:  locale = "ruRU"; break;
-                        case 9:  locale = "ptPT"; break;
+                        case 9:  locale = "ptBR"; break;
                         case 10: locale = "itIT"; break;
                     }
 
-                    switch (GetVersion())
-                    {
-                        case "9.2.0.42560":
-                        {
-                            m_itemLocalesBuilder.SetFieldsNames("locale", "Description_lang", "Display3_lang", "Display2_lang", "Display1_lang", "Display_lang");
-                            m_itemLocalesBuilder.AppendFieldsValue(m_data.id, locale, "", "", "", "", m_data.name.Substring(1) ?? "");
-                        }
-                        break;
-                        default: // 8.x and 7.x
-                        {
-                            m_itemLocalesBuilder.SetFieldsNames("Name_" + locale);
-                            m_itemLocalesBuilder.AppendFieldsValue(m_data.id, m_data.name.Substring(1) ?? "");
-                        }
-                        break;
-                    }
-
-                    returnSql += m_itemLocalesBuilder.ToString() + "\n";
+                    m_itemLocalesBuilder.SetFieldsNames("locale", "Name", "Description");
+                    m_itemLocalesBuilder.AppendFieldsValue(m_data.id, locale, m_data.name ?? "", m_data.description ?? "");
+                    returnSql += m_itemLocalesBuilder.ToString() + "
+";
                 }
             }
 
             if (IsCheckboxChecked("create item") && m_itemCreateItemDatas != null)
             {
-                m_spellLootTemplateBuilder = new SqlBuilder("spell_loot_template", "entry", SqlQueryType.InsertIgnore);
+                m_spellLootTemplateBuilder = new SqlBuilder("spell_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
 
                 m_spellLootTemplateBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
@@ -220,12 +216,13 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot") && m_itemLootTemplateDatas != null)
             {
-                m_itemLootTemplateBuilder = new SqlBuilder("item_loot_template", "entry", SqlQueryType.InsertIgnore);
+                m_itemLootTemplateBuilder = new SqlBuilder("item_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_itemLootTemplateBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 foreach (ItemLootTemplateParsing itemLootData in m_itemLootTemplateDatas)
                 {
-                    String percent = ((float)itemLootData.count / (float)m_lootMaxCount * 100).ToString().Replace(",", ".");
+                    int outof = itemLootData.outof > 0 ? itemLootData.outof : m_lootMaxCount;
+                    String percent = outof > 0 ? Tools.NormalizeFloat((float)itemLootData.count / (float)outof * 100) : "0";
 
                     int minLootCount = itemLootData.stack.Length >= 1 ? itemLootData.stack[0] : 1;
                     int maxLootCount = itemLootData.stack.Length >= 2 ? itemLootData.stack[1] : minLootCount;
@@ -247,45 +244,51 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("dropped by") && m_itemDroppedByDatas != null)
             {
-                m_itemDroppedByBuilder = new SqlBuilder("creature_loot_template", "entry", SqlQueryType.InsertIgnore);
-
-                switch (GetVersion())
-                {
-                    case "9.2.0.42560":
-                    {
-                        m_itemDroppedByBuilder.SetFieldsNames("Item", "Chance", "LootMode", "GroupId", "MinCount", "MaxCount");
-                    }
-                    break;
-                    default: // 8.x and 7.x
-                    {
-                        m_itemDroppedByBuilder.SetFieldsNames("item", "ChanceOrQuestChance", "lootmode", "groupid", "mincountOrRef", "maxcount", "itemBonuses");
-                    }
-                    break;
-                }
-            
+                m_itemDroppedByBuilder = new SqlBuilder("creature_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
+                m_itemDroppedByBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 foreach (ItemDroppedByTemplateParsing itemDroppedByData in m_itemDroppedByDatas)
                 {
-                    float percent = ((float)itemDroppedByData.count / (float)itemDroppedByData.outof) * 100.0f;
+                    float percent = itemDroppedByData.outof > 0
+                        ? ((float)itemDroppedByData.count / (float)itemDroppedByData.outof) * 100.0f : 0;
                     String percentStr = Tools.NormalizeFloat(percent);
 
-                    switch (GetVersion())
-                    {
-                        case "9.2.0.42560":
-                        {
-                            m_itemDroppedByBuilder.AppendFieldsValue(itemDroppedByData.id, m_data.id, percentStr, 1, 0, "1", "1");
-                        }
-                        break;
-                        default: // 8.x and 7.x
-                        {
-                            m_itemDroppedByBuilder.AppendFieldsValue(itemDroppedByData.id, m_data.id, percentStr, 1, 0, "1", "1", "");
-                        }
-                        break;
-                    }
+                    m_itemDroppedByBuilder.AppendFieldsValue(itemDroppedByData.id, m_data.id, 0, percentStr, 0, 1, 0, "1", "1", "");
                 }
 
-                returnSql += "DELETE FROM creature_loot_template WHERE item = " + m_data.id + ";\n";
-                returnSql += m_itemDroppedByBuilder.ToString() + "\n";
+                returnSql += m_itemDroppedByBuilder.ToString() + "
+";
+            }
+
+            if (IsCheckboxChecked("sold by") && m_itemSoldByDatas != null)
+            {
+                SqlBuilder m_itemSoldByBuilder = new SqlBuilder("npc_vendor", "entry", SqlQueryType.DeleteInsertByPair);
+                m_itemSoldByBuilder.SetFieldsNames("slot", "item", "maxcount", "incrtime", "ExtendedCost");
+
+                foreach (ItemSoldByTemplateParsing itemSoldByData in m_itemSoldByDatas)
+                {
+                    bool extendedCost = false;
+                    try
+                    {
+                        extendedCost = (itemSoldByData.cost[1] != null && itemSoldByData.cost[1].Count > 0)
+                            || (itemSoldByData.cost[2] != null && itemSoldByData.cost[2].Count > 0);
+                    }
+                    catch (Exception) { }
+
+                    if (extendedCost)
+                    {
+                        returnSql += "-- Vendor " + itemSoldByData.id + " sells item " + m_data.id + " for emblems/items; skipped, set its ExtendedCost by hand.
+";
+                        continue;
+                    }
+
+                    int maxCount = itemSoldByData.avail > 0 ? itemSoldByData.avail : 0;
+                    int incrTime = itemSoldByData.avail > 0 ? 3600 : 0;
+                    m_itemSoldByBuilder.AppendFieldsValue(itemSoldByData.id, 0, m_data.id, maxCount, incrTime, 0);
+                }
+
+                returnSql += m_itemSoldByBuilder.ToString() + "
+";
             }
 
             return returnSql;
@@ -298,6 +301,7 @@ namespace WowHeadParser.Entities
         protected ItemCreateItemParsing[] m_itemCreateItemDatas;
         protected ItemLootTemplateParsing[] m_itemLootTemplateDatas;
         protected ItemDroppedByTemplateParsing[] m_itemDroppedByDatas;
+        protected ItemSoldByTemplateParsing[] m_itemSoldByDatas;
 
         protected SqlBuilder m_spellLootTemplateBuilder;
         protected SqlBuilder m_itemLootTemplateBuilder;

@@ -156,7 +156,8 @@ namespace WowHeadParser
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls11 | SecurityProtocolType.Tls;
 
             HttpClient httpClient = new HttpClient();
-            httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 6.1; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/62.0.3202.94 Safari/537.36");
+            httpClient.DefaultRequestHeaders.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+            httpClient.Timeout = TimeSpan.FromSeconds(30);
             return httpClient;
         }
 
@@ -201,9 +202,117 @@ namespace WowHeadParser
         public static String GetWowheadUrl(String type, String id)
         {
             if (type != "")
-                return "http://www.wowhead.com/" + type + "=" + id;
+                return Entities.Entity.GetWowheadBaseUrl() + "/" + type + "=" + id;
             else
-                return "http://www.wowhead.com/" + id;
+                return Entities.Entity.GetWowheadBaseUrl() + "/" + id;
+        }
+
+        // Current Wowhead pages embed listview rows in three shapes:
+        //   g_listviews.drops.data = [ ... ];
+        //   g_listviews['drops'] = {template: 'item', data: [ ... ]};
+        //   new Listview({template: 'item', id: 'drops', ..., data: [ ... ]});
+        // Extract the data array for one listview id, whichever shape
+        // the page uses. Returns null when the listview is absent.
+        public static String ExtractListviewData(String html, String id)
+        {
+            if (String.IsNullOrEmpty(html))
+                return null;
+
+            String[] anchors =
+            {
+                "g_listviews." + id + ".data",
+                "g_listviews['" + id + "']",
+                "g_listviews[\"" + id + "\"]",
+                "id: '" + id + "'",
+                "id: \"" + id + "\"",
+            };
+
+            foreach (String anchor in anchors)
+            {
+                int at = html.IndexOf(anchor, StringComparison.Ordinal);
+                while (at >= 0)
+                {
+                    int dataAt = html.IndexOf("data:", at, StringComparison.Ordinal);
+                    int dataEq = html.IndexOf("data =", at, StringComparison.Ordinal);
+                    int start = -1;
+                    if (anchor.EndsWith(".data") && dataEq >= 0 && dataEq - at < 8)
+                        start = html.IndexOf('[', dataEq);
+                    else if (dataAt >= 0 && dataAt - at < 600)
+                        start = html.IndexOf('[', dataAt);
+
+                    if (start >= 0)
+                    {
+                        String array = ExtractBalanced(html, start, '[', ']');
+                        if (array != null)
+                            return array;
+                    }
+                    at = html.IndexOf(anchor, at + anchor.Length, StringComparison.Ordinal);
+                }
+            }
+            return null;
+        }
+
+        public static String ExtractListviewTemplate(String html, String id)
+        {
+            if (String.IsNullOrEmpty(html))
+                return null;
+
+            Match match = Regex.Match(html,
+                "g_listviews(?:\\." + Regex.Escape(id) + "|\\[\\s*['\"]" + Regex.Escape(id) +
+                "['\"]\\s*\\])\\s*=\\s*\\{[^}]*?template:\\s*'([^']+)'");
+            if (match.Success)
+                return match.Groups[1].Value;
+
+            match = Regex.Match(html,
+                "new Listview\\(\\{template:\\s*'([^']+)',\\s*id:\\s*['\"]" +
+                Regex.Escape(id) + "['\"]");
+            return match.Success ? match.Groups[1].Value : null;
+        }
+
+        public static int ExtractListviewTotalCount(String html, String id)
+        {
+            if (String.IsNullOrEmpty(html))
+                return 0;
+
+            int at = html.IndexOf("'" + id + "'", StringComparison.Ordinal);
+            if (at < 0)
+                at = html.IndexOf("\"" + id + "\"", StringComparison.Ordinal);
+            if (at < 0)
+                return 0;
+
+            String window = html.Substring(at, Math.Min(800, html.Length - at));
+            Match match = Regex.Match(window, "_totalCount:\\s*([0-9]+)");
+            int total;
+            return match.Success && Int32.TryParse(match.Groups[1].Value, out total) ? total : 0;
+        }
+
+        private static String ExtractBalanced(String text, int start, char open, char close)
+        {
+            int depth = 0;
+            bool inString = false;
+            char quote = '\0';
+            for (int i = start; i < text.Length; ++i)
+            {
+                char c = text[i];
+                if (inString)
+                {
+                    if (c == '\\')
+                        ++i;
+                    else if (c == quote)
+                        inString = false;
+                    continue;
+                }
+                if (c == '\'' || c == '"')
+                {
+                    inString = true;
+                    quote = c;
+                }
+                else if (c == open)
+                    ++depth;
+                else if (c == close && --depth == 0)
+                    return text.Substring(start, i - start + 1);
+            }
+            return null;
         }
 
         public static String GetFileNameForCurrentTime(String optionName)
@@ -389,8 +498,9 @@ namespace WowHeadParser
             if (itemId.Count == 0 && currencyId.Count == 0)
                 return 0;
 
-            LoadItemExtendedCostDb2CSV();
-            LoadCurrencyTemplatesCSV();
+            // WotLK ItemExtendedCost ids cannot be derived from the
+            // retail DB2 dumps this fork shipped with.
+            return 0;
 
             foreach (ItemExtendedCostEntry extendedCostEntry in m_itemExtendedCost)
             {

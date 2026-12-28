@@ -19,6 +19,8 @@ namespace WowHeadParser.Entities
         {
             public int id;
             public int count;
+            public int outof;
+            public int[] stack;
         }
 
         public ZoneEntity()
@@ -47,10 +49,8 @@ namespace WowHeadParser.Entities
 
             String zoneHTML = Tools.GetHtmlFromWowhead(GetWowheadUrl());
 
-            String fishingPattern = @"new Listview\(\{template: 'item', id: 'fishing', name: LANG\.tab_fishing, tabs: tabsRelated, parent: 'lkljbjkb574', extraCols: \[Listview\.extraCols\.count, Listview\.extraCols.percent\], sort:\['-percent', 'name'\], computeDataFunc: Listview\.funcBox\.initLootTable, note: \$WH\.sprintf\(LANG\.lvnote_zonefishing, [0-9]+\), _totalCount: ([0-9]+), data: (.+)\}\);";
-
-            m_itemMaxCount = Int32.Parse(Tools.ExtractJsonFromWithPattern(zoneHTML, fishingPattern, 0));
-            String fishingJSon = Tools.ExtractJsonFromWithPattern(zoneHTML, fishingPattern, 1);
+            m_itemMaxCount = Tools.ExtractListviewTotalCount(zoneHTML, "fishing");
+            String fishingJSon = Tools.ExtractListviewData(zoneHTML, "fishing");
             if (fishingJSon != null)
             {
                 m_fishingDatas = JsonConvert.DeserializeObject<FishingParsing[]>(fishingJSon);
@@ -68,13 +68,16 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("Fishing") && m_fishingDatas != null)
             {
-                m_FishingLootTemplateBuilder = new SqlBuilder("fishing_loot_template", "entry", SqlQueryType.InsertIgnore);
-                m_FishingLootTemplateBuilder.SetFieldsNames("item", "ChanceOrQuestChance", "lootmode", "groupid", "mincountOrRef", "maxcount", "itemBonuses");
+                m_FishingLootTemplateBuilder = new SqlBuilder("fishing_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
+                m_FishingLootTemplateBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 foreach (FishingParsing fishingLootdata in m_fishingDatas)
                 {
-                    String percent = ((float)fishingLootdata.count / (float)m_itemMaxCount * 100).ToString().Replace(",", ".");
-                    m_FishingLootTemplateBuilder.AppendFieldsValue(m_data.id, fishingLootdata.id, percent, 1, 0, "1", "1", "");
+                    int outof = fishingLootdata.outof > 0 ? fishingLootdata.outof : m_itemMaxCount;
+                    String percent = outof > 0 ? Tools.NormalizeFloat((float)fishingLootdata.count / (float)outof * 100) : "0";
+                    int minLootCount = fishingLootdata.stack != null && fishingLootdata.stack.Length >= 1 ? fishingLootdata.stack[0] : 1;
+                    int maxLootCount = fishingLootdata.stack != null && fishingLootdata.stack.Length >= 2 ? fishingLootdata.stack[1] : minLootCount;
+                    m_FishingLootTemplateBuilder.AppendFieldsValue(m_data.id, fishingLootdata.id, 0, percent, 0, 1, 0, minLootCount, maxLootCount, "");
                 }
 
                 returnSql += m_FishingLootTemplateBuilder.ToString() + "\n";

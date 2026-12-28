@@ -37,7 +37,7 @@ namespace WowHeadParser.Properties {
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("2")]
+        [global::System.Configuration.DefaultSettingValueAttribute("0")]
         public int localIndex {
             get {
                 return ((int)(this["localIndex"]));
@@ -72,7 +72,7 @@ namespace WowHeadParser.Properties {
         
         [global::System.Configuration.UserScopedSettingAttribute()]
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
-        [global::System.Configuration.DefaultSettingValueAttribute("8.0.1.28153")]
+        [global::System.Configuration.DefaultSettingValueAttribute("3.3.5.12340")]
         public string version {
             get {
                 return ((string)(this["version"]));

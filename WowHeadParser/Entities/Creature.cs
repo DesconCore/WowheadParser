@@ -62,6 +62,8 @@ namespace WowHeadParser.Entities
     {
         public int id;
         public dynamic modes;
+        public int count;
+        public int outof;
         public int[] stack;
 
         public string percent;
@@ -125,8 +127,7 @@ namespace WowHeadParser.Entities
 
         public override List<Entity> GetIdsFromZone(String zoneId, String zoneHtml)
         {
-            String pattern = @"new Listview\(\{template: 'npc', id: 'npcs', name: WH.TERMS.npcs, tabs: tabsRelated, parent: 'lkljbjkb574',(.*)data: (.+)\}\);";
-            String creatureJSon = Tools.ExtractJsonFromWithPattern(zoneHtml, pattern, 1);
+            String creatureJSon = Tools.ExtractListviewData(zoneHtml, "npcs");
 
             List<Entity> tempArray = new List<Entity>();
             if (creatureJSon != null)
@@ -187,8 +188,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("vendor"))
             {
-                String vendorPattern = @"new Listview\(\{template: 'item', id: 'sells', name: WH.TERMS.sells,(.*), data: (.+)\}\);";
-                String npcVendorJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, vendorPattern, 1);
+                String npcVendorJSon = Tools.ExtractListviewData(creatureHtml, "sells");
                 if (npcVendorJSon != null)
                 {
                     NpcVendorParsing[] npcVendorDatas = JsonConvert.DeserializeObject<NpcVendorParsing[]>(npcVendorJSon);
@@ -199,11 +199,8 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot"))
             {
-                String creatureLootPattern = @"new Listview\(\{template: 'item', id: 'drops', name: WH.TERMS.drops,(.*), data:(.+)\}\);";
-                String creatureCurrencyPattern = @"new Listview\({template: 'currency', id: 'drop-currency', name: WH.TERMS.currencies,(.*), data:(.+)\}\);";
-
-                String creatureLootJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureLootPattern, 1);
-                String creatureLootCurrencyJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureCurrencyPattern, 1);
+                String creatureLootJSon = Tools.ExtractListviewData(creatureHtml, "drops");
+                String creatureLootCurrencyJSon = Tools.ExtractListviewData(creatureHtml, "drop-currency");
                 if (creatureLootJSon != null || creatureLootCurrencyJSon != null)
                 {
                     CreatureLootItemParsing[] creatureLootDatas = creatureLootJSon != null ? JsonConvert.DeserializeObject<CreatureLootItemParsing[]>(creatureLootJSon) : new CreatureLootItemParsing[0];
@@ -216,23 +213,31 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("skinning"))
             {
-                String creatureSkinningPattern = @"new Listview\(\{template: 'item', id: 'skinning',.*_totalCount: ([0-9]+),.*data:(.+)\}\);";
-
-                String creatureSkinningCount = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureSkinningPattern, 0);
-                String creatureSkinningJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureSkinningPattern, 1);
+                String creatureSkinningJSon = Tools.ExtractListviewData(creatureHtml, "skinning");
                 if (creatureSkinningJSon != null)
                 {
                     CreatureLootItemParsing[] creatureLootDatas = JsonConvert.DeserializeObject<CreatureLootItemParsing[]>(creatureSkinningJSon);
-                    SetCreatureSkinningData(creatureLootDatas, Int32.Parse(creatureSkinningCount));
+                    SetCreatureSkinningData(creatureLootDatas, Tools.ExtractListviewTotalCount(creatureHtml, "skinning"));
+                    optionSelected = true;
+                }
+            }
+
+            if (IsCheckboxChecked("pickpocketing"))
+            {
+                String creaturePickpocketJSon = Tools.ExtractListviewData(creatureHtml, "pickpocketing");
+                if (creaturePickpocketJSon != null)
+                {
+                    CreatureLootItemParsing[] creatureLootDatas = JsonConvert.DeserializeObject<CreatureLootItemParsing[]>(creaturePickpocketJSon);
+                    SetCreaturePickpocketData(creatureLootDatas, Tools.ExtractListviewTotalCount(creatureHtml, "pickpocketing"));
                     optionSelected = true;
                 }
             }
 
             if (IsCheckboxChecked("trainer"))
             {
-                String creatureTrainerPattern = @"new Listview\(\{template: 'spell', id: 'teaches-recipe', name: WH.TERMS.teaches, tabs: tabsRelated, parent: 'lkljbjkb574', visibleCols: \['source'\], data: (.+)\}\);";
-
-                String creatureTrainerJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureTrainerPattern);
+                String creatureTrainerJSon = Tools.ExtractListviewData(creatureHtml, "teaches")
+                    ?? Tools.ExtractListviewData(creatureHtml, "teaches-recipe")
+                    ?? Tools.ExtractListviewData(creatureHtml, "teaches-ability");
                 if (creatureTrainerJSon != null)
                 {
                     CreatureTrainerParsing[] creatureTrainerDatas = JsonConvert.DeserializeObject<CreatureTrainerParsing[]>(creatureTrainerJSon);
@@ -243,9 +248,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("quest starter"))
             {
-                String creatureQuestStarterPattern = @"new Listview\(\{template: 'quest', id: 'starts', name: WH.TERMS.starts, tabs: tabsRelated, parent: 'lkljbjkb574', data: (.+)\}\);";
-
-                String creatureQuestStarterJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureQuestStarterPattern);
+                String creatureQuestStarterJSon = Tools.ExtractListviewData(creatureHtml, "starts");
                 if (creatureQuestStarterJSon != null)
                 {
                     QuestStarterEnderParsing[] creatureQuestStarterDatas = JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(creatureQuestStarterJSon);
@@ -256,9 +259,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("quest ender"))
             {
-                String creatureQuestEnderPattern = @"new Listview\(\{template: 'quest', id: 'ends', name: WH.TERMS.ends, tabs: tabsRelated, parent: 'lkljbjkb574', data: (.+)\}\);";
-
-                String creatureQuestEnderJSon = Tools.ExtractJsonFromWithPattern(creatureHtml, creatureQuestEnderPattern);
+                String creatureQuestEnderJSon = Tools.ExtractListviewData(creatureHtml, "ends");
                 if (creatureQuestEnderJSon != null)
                 {
                     QuestStarterEnderParsing[] creatureQuestEnderDatas = JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(creatureQuestEnderJSon);
@@ -283,8 +284,9 @@ namespace WowHeadParser.Entities
             if (m_creatureTemplateData.minlevel == 9999 || m_creatureTemplateData.maxlevel == 9999)
             {
                 m_isBoss = true;
-                m_creatureTemplateData.minlevel = 100;
-                m_creatureTemplateData.maxlevel = 100;
+                // WotLK boss ("??") templates use level 83.
+                m_creatureTemplateData.minlevel = 83;
+                m_creatureTemplateData.maxlevel = 83;
             }
 
             m_subname = m_creatureTemplateData.tag ?? "";
@@ -335,7 +337,11 @@ namespace WowHeadParser.Entities
                         currencyCount.Add(Convert.ToInt32(currencyCost[1]));
                     }
 
-                    npcVendorDatas[i].integerExtendedCost = (int)Tools.GetExtendedCostId(itemId, itemCount, currencyId, currencyCount);
+                    // Emblem/item costs need an ItemExtendedCost id
+                    // the page does not give; -1 = skip this row
+                    // instead of inserting it for free.
+                    npcVendorDatas[i].integerExtendedCost =
+                        (itemId.Count > 0 || currencyId.Count > 0) ? -1 : 0;
                 }
                 catch (Exception ex)
                 {
@@ -366,6 +372,13 @@ namespace WowHeadParser.Entities
 
                 try
                 {
+                    if (allLootData[i].outof > 0)
+                    {
+                        percent = (float)allLootData[i].count * 100 / (float)allLootData[i].outof;
+                        currentMode = "0";
+                        throw new Exception("direct count/outof used");
+                    }
+
                     String realItemMode = allLootData[i].modes["mode"];
                     String treatmentItemMode = realItemMode;
 
@@ -447,12 +460,26 @@ namespace WowHeadParser.Entities
         {
             for (uint i = 0; i < creatureSkinningDatas.Length; ++i)
             {
-                float percent = (float)creatureSkinningDatas[i].count * 100 / (float)totalCount;
+                int outof = creatureSkinningDatas[i].outof > 0 ? creatureSkinningDatas[i].outof : totalCount;
+                float percent = outof > 0 ? (float)creatureSkinningDatas[i].count * 100 / (float)outof : 0;
 
                 creatureSkinningDatas[i].percent = Tools.NormalizeFloat(percent);
             }
 
             m_creatureSkinningDatas = creatureSkinningDatas;
+        }
+
+        public void SetCreaturePickpocketData(CreatureLootItemParsing[] creaturePickpocketDatas, int totalCount)
+        {
+            for (uint i = 0; i < creaturePickpocketDatas.Length; ++i)
+            {
+                int outof = creaturePickpocketDatas[i].outof > 0 ? creaturePickpocketDatas[i].outof : totalCount;
+                float percent = outof > 0 ? (float)creaturePickpocketDatas[i].count * 100 / (float)outof : 0;
+
+                creaturePickpocketDatas[i].percent = Tools.NormalizeFloat(percent);
+            }
+
+            m_creaturePickpocketDatas = creaturePickpocketDatas;
         }
 
         private int GetFactionFromReact()
@@ -482,61 +509,27 @@ namespace WowHeadParser.Entities
             // Creature Template
             if (IsCheckboxChecked("template"))
             {
-                switch (GetVersion())
+                // AzerothCore: no modelid1 column; the display id
+                // lives in creature_template_model.
+                m_creatureTemplateBuilder = new SqlBuilder("creature_template", "entry");
+                m_creatureTemplateBuilder.SetFieldsNames("minlevel", "maxlevel", "name", "subname", "rank", "type", "family");
+
+                int rank = m_creatureTemplateData.classification;
+                if (rank < 0 || rank > 4)
+                    rank = m_isBoss ? 3 : 0;
+                m_creatureTemplateBuilder.AppendFieldsValue(m_creatureTemplateData.id, m_creatureTemplateData.minlevel, m_creatureTemplateData.maxlevel, m_creatureTemplateData.name, m_subname ?? "", rank, m_creatureTemplateData.type, m_creatureTemplateData.family);
+                returnSql += m_creatureTemplateBuilder.ToString() + "
+";
+
+                if (m_modelid > 0)
                 {
-                    case "7.3.5.26972":
-                    {
-                        m_creatureTemplateBuilder = new SqlBuilder("creature_template", "entry");
-                        m_creatureTemplateBuilder.SetFieldsNames("minlevel", "maxlevel", "name", "subname", "modelid1", "rank", "type", "family");
+                    m_creatureTemplateModelBuilder = new SqlBuilder("creature_template_model", "CreatureID");
+                    m_creatureTemplateModelBuilder.SetFieldsNames("Idx", "CreatureDisplayID", "DisplayScale", "Probability");
 
-                        m_creatureTemplateBuilder.AppendFieldsValue(m_creatureTemplateData.id, m_creatureTemplateData.minlevel, m_creatureTemplateData.maxlevel, m_creatureTemplateData.name, m_subname ?? "", m_modelid, m_isBoss ? "3" : "0", m_creatureTemplateData.type, m_creatureTemplateData.family);
-                        returnSql += m_creatureTemplateBuilder.ToString() + "\n";
-                    }
-                    break;
-                    case "8.0.1.28153":
-                    {
-                        m_creatureTemplateBuilder = new SqlBuilder("creature_template", "entry");
-                        m_creatureTemplateBuilder.SetFieldsNames("minlevel", "maxlevel", "name", "subname", "rank", "type", "family");
-
-                        m_creatureTemplateBuilder.AppendFieldsValue(m_creatureTemplateData.id, m_creatureTemplateData.minlevel, m_creatureTemplateData.maxlevel, m_creatureTemplateData.name, m_subname ?? "", m_isBoss ? "3" : "0", m_creatureTemplateData.type, m_creatureTemplateData.family);
-                        returnSql += m_creatureTemplateBuilder.ToString() + "\n";
-
-                        // models are now saved in creature_template_model as of BFA
-                        m_creatureTemplateModelBuilder = new SqlBuilder("creature_template_model", "CreatureID");
-                        m_creatureTemplateModelBuilder.SetFieldsNames("Idx", "CreatureDisplayID", "Probability");
-
-                        m_creatureTemplateModelBuilder.AppendFieldsValue(m_creatureTemplateData.id, "0", m_modelid, "1");
-                        returnSql += m_creatureTemplateModelBuilder.ToString() + "\n";
-                    }
-                    break;
-                    default: // 9.2.0.42560
-                    {
-                        m_creatureTemplateBuilder = new SqlBuilder("creature_template", "entry");
-                        m_creatureTemplateBuilder.SetFieldsNames("minlevel", "maxlevel", "name", "subname", "rank", "type", "family");
-
-                        m_creatureTemplateBuilder.AppendFieldsValue(m_creatureTemplateData.id, m_creatureTemplateData.minlevel, m_creatureTemplateData.maxlevel, m_creatureTemplateData.name, m_subname ?? "", m_isBoss ? "3" : "0", m_creatureTemplateData.type, m_creatureTemplateData.family);
-                        returnSql += m_creatureTemplateBuilder.ToString() + "\n";
-
-                        // models are now saved in creature_template_model as of BFA
-                        m_creatureTemplateModelBuilder = new SqlBuilder("creature_template_model", "CreatureID");
-                        m_creatureTemplateModelBuilder.SetFieldsNames("Idx", "CreatureDisplayID", "Probability");
-
-                        m_creatureTemplateModelBuilder.AppendFieldsValue(m_creatureTemplateData.id, "0", m_modelid, "1");
-                        returnSql += m_creatureTemplateModelBuilder.ToString() + "\n";
-                    }
-                    break;
+                    m_creatureTemplateModelBuilder.AppendFieldsValue(m_creatureTemplateData.id, "0", m_modelid, "1", "1");
+                    returnSql += m_creatureTemplateModelBuilder.ToString() + "
+";
                 }
-            }
-
-            if (IsCheckboxChecked("health modifier") && m_creatureTemplateData.health != null)
-            {
-                SqlBuilder builder = new SqlBuilder("creature_template", "entry", SqlQueryType.Update);
-                builder.SetFieldsNames("HealthModifier");
-
-                String healthModifier = Tools.GetHealthModifier(float.Parse(m_creatureTemplateData.health), 6, m_creatureTemplateData.minlevel, 1);
-
-                builder.AppendFieldsValue(m_creatureTemplateData.id, healthModifier);
-                returnSql += builder.ToString() + "\n";
             }
 
             // faction
@@ -568,22 +561,9 @@ namespace WowHeadParser.Entities
 
                 if (localeIndex != 0)
                 {
-                    switch (GetVersion())
-                    {
-                        case "9.2.0.42560":
-                        {
-                            m_creatureLocalesBuilder = new SqlBuilder("creature_template_locale", "entry");
+                    m_creatureLocalesBuilder = new SqlBuilder("creature_template_locale", "entry");
 
-                        }
-                        break;
-                        default: // 8.x and 7.x
-                        {
-                            m_creatureLocalesBuilder = new SqlBuilder("creature_template_locales", "entry");
-                        }
-                        break;
-                    }
-
-                    m_creatureLocalesBuilder.SetFieldsNames("locale", "Name", "Title");
+                    m_creatureLocalesBuilder.SetFieldsNames("locale", "name", "Title");
 
                     m_creatureLocalesBuilder.AppendFieldsValue(m_creatureTemplateData.id, localeIndex.ToString(), m_creatureTemplateData.name, m_subname ?? "");
                     returnSql += m_creatureLocalesBuilder.ToString() + "\n";
@@ -600,11 +580,18 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("vendor") && m_npcVendorDatas != null)
             {
-                m_npcVendorBuilder = new SqlBuilder("npc_vendor", "entry", SqlQueryType.DeleteInsert);
-                m_npcVendorBuilder.SetFieldsNames("slot", "item", "maxcount", "incrtime", "ExtendedCost", "type", "PlayerConditionID");
+                m_npcVendorBuilder = new SqlBuilder("npc_vendor", "entry", SqlQueryType.DeleteInsertByPair);
+                m_npcVendorBuilder.SetFieldsNames("slot", "item", "maxcount", "incrtime", "ExtendedCost");
 
                 foreach (NpcVendorParsing npcVendorData in m_npcVendorDatas)
-                    m_npcVendorBuilder.AppendFieldsValue(m_creatureTemplateData.id, npcVendorData.slot, npcVendorData.id, npcVendorData.avail, npcVendorData.incrTime, npcVendorData.integerExtendedCost, 1, 0);
+                {
+                    if (npcVendorData.integerExtendedCost < 0)
+                    {
+                        returnSql += "-- Vendor item " + npcVendorData.id + " costs emblems/items on Wowhead; skipped, set its ExtendedCost by hand.\n";
+                        continue;
+                    }
+                    m_npcVendorBuilder.AppendFieldsValue(m_creatureTemplateData.id, npcVendorData.slot, npcVendorData.id, npcVendorData.avail, npcVendorData.incrTime, npcVendorData.integerExtendedCost);
+                }
 
                 returnSql += m_npcVendorBuilder.ToString() + "\n";
             }
@@ -615,10 +602,10 @@ namespace WowHeadParser.Entities
                 int maxReferenceLoot = 2; // A voir si on peut trouver
 
                 int templateEntry = m_creatureTemplateData.id;
-                m_creatureLootBuilder = new SqlBuilder("creature_loot_template", "entry", SqlQueryType.DeleteInsert);
+                m_creatureLootBuilder = new SqlBuilder("creature_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_creatureLootBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
-                m_creatureReferenceLootBuilder = new SqlBuilder("reference_loot_template", "entry", SqlQueryType.DeleteInsert);
+                m_creatureReferenceLootBuilder = new SqlBuilder("reference_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_creatureReferenceLootBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 returnSql += "UPDATE creature_template SET lootid = " + templateEntry + " WHERE entry = " + templateEntry + " AND lootid = 0;\n";
@@ -711,7 +698,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("skinning") && m_creatureSkinningDatas != null)
             {
-                m_creatureSkinningBuilder = new SqlBuilder("skinning_loot_template", "entry", SqlQueryType.DeleteInsert);
+                m_creatureSkinningBuilder = new SqlBuilder("skinning_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_creatureSkinningBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 returnSql += "UPDATE creature_template SET skinloot = " + m_creatureTemplateData.id + " WHERE entry = " + m_creatureTemplateData.id + " AND skinloot = 0;\n";
@@ -732,24 +719,54 @@ namespace WowHeadParser.Entities
                 returnSql += m_creatureSkinningBuilder.ToString() + "\n";
             }
 
-            if (IsCheckboxChecked("trainer") && m_creatureTrainerDatas != null)
+            if (IsCheckboxChecked("pickpocketing") && m_creaturePickpocketDatas != null)
             {
-                m_creatureTrainerBuilder = new SqlBuilder("npc_trainer", "entry", SqlQueryType.DeleteInsert);
-                m_creatureTrainerBuilder.SetFieldsNames("spell", "spellcost", "reqskill", "reqskillvalue", "reqlevel");
+                SqlBuilder m_creaturePickpocketBuilder = new SqlBuilder("pickpocketing_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
+                m_creaturePickpocketBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
-                returnSql += "UPDATE creature_template SET npc_flag = 16 WHERE entry = " + m_creatureTemplateData.id + ";\n";
-                foreach (CreatureTrainerParsing creatureTrainerData in m_creatureTrainerDatas)
+                returnSql += "UPDATE creature_template SET pickpocketloot = " + m_creatureTemplateData.id + " WHERE entry = " + m_creatureTemplateData.id + " AND pickpocketloot = 0;\n";
+                foreach (CreatureLootParsing creaturePickpocketData in m_creaturePickpocketDatas)
                 {
-                    int reqskill = creatureTrainerData.learnedat > 0 ? creatureTrainerData.skill[0] : 0;
-                    m_creatureTrainerBuilder.AppendFieldsValue(m_creatureTemplateData.id, creatureTrainerData.id, creatureTrainerData.trainingcost, reqskill, creatureTrainerData.learnedat, creatureTrainerData.level);
+                    int minLootCount = creaturePickpocketData.stack != null && creaturePickpocketData.stack.Length >= 1 ? creaturePickpocketData.stack[0] : 1;
+                    int maxLootCount = creaturePickpocketData.stack != null && creaturePickpocketData.stack.Length >= 2 ? creaturePickpocketData.stack[1] : minLootCount;
+                    m_creaturePickpocketBuilder.AppendFieldsValue(m_creatureTemplateData.id, creaturePickpocketData.id, 0,
+                        creaturePickpocketData.percent, 0, 1, 0, minLootCount, maxLootCount, "");
                 }
 
-                returnSql += m_creatureTrainerBuilder.ToString() + "\n";
+                returnSql += m_creaturePickpocketBuilder.ToString() + "\n";
+            }
+
+            if (IsCheckboxChecked("trainer") && m_creatureTrainerDatas != null)
+            {
+                // AzerothCore: trainer_spell is keyed by TrainerId
+                // (trainer + creature_default_trainer), not by the
+                // creature entry. The creature entry is used as the
+                // TrainerId here; check trainer.Type/Requirement and
+                // any existing creature_default_trainer row by hand.
+                returnSql += "-- Trainer rows use TrainerId = creature entry; verify trainer Type/Requirement before importing.
+";
+                returnSql += "INSERT IGNORE INTO `trainer` (`Id`, `Type`, `Requirement`, `Greeting`) VALUES (" + m_creatureTemplateData.id + ", 2, 0, '');
+";
+                returnSql += "INSERT IGNORE INTO `creature_default_trainer` (`CreatureId`, `TrainerId`) VALUES (" + m_creatureTemplateData.id + ", " + m_creatureTemplateData.id + ");
+";
+                m_creatureTrainerBuilder = new SqlBuilder("trainer_spell", "TrainerId", SqlQueryType.DeleteInsertByPair);
+                m_creatureTrainerBuilder.SetFieldsNames("SpellId", "MoneyCost", "ReqSkillLine", "ReqSkillRank", "ReqAbility1", "ReqAbility2", "ReqAbility3", "ReqLevel");
+
+                returnSql += "UPDATE creature_template SET npcflag = npcflag | 16 WHERE entry = " + m_creatureTemplateData.id + ";
+";
+                foreach (CreatureTrainerParsing creatureTrainerData in m_creatureTrainerDatas)
+                {
+                    int reqskill = creatureTrainerData.learnedat > 0 && creatureTrainerData.skill != null && creatureTrainerData.skill.Length > 0 ? creatureTrainerData.skill[0] : 0;
+                    m_creatureTrainerBuilder.AppendFieldsValue(m_creatureTemplateData.id, creatureTrainerData.id, creatureTrainerData.trainingcost, reqskill, creatureTrainerData.learnedat, 0, 0, 0, creatureTrainerData.level);
+                }
+
+                returnSql += m_creatureTrainerBuilder.ToString() + "
+";
             }
 
             if (IsCheckboxChecked("quest starter") && m_creatureQuestStarterDatas != null)
             {
-                m_creatureQuestStarterBuilder = new SqlBuilder("creature_queststarter", "entry", SqlQueryType.DeleteInsert);
+                m_creatureQuestStarterBuilder = new SqlBuilder("creature_queststarter", "id", SqlQueryType.DeleteInsertByPair);
                 m_creatureQuestStarterBuilder.SetFieldsNames("quest");
 
                 foreach (QuestStarterEnderParsing creatureQuestStarterData in m_creatureQuestStarterDatas)
@@ -760,7 +777,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("quest ender") && m_creatureQuestEnderDatas != null)
             {
-                m_creatureQuestEnderBuilder = new SqlBuilder("creature_questender", "entry", SqlQueryType.DeleteInsert);
+                m_creatureQuestEnderBuilder = new SqlBuilder("creature_questender", "id", SqlQueryType.DeleteInsertByPair);
                 m_creatureQuestEnderBuilder.SetFieldsNames("quest");
 
                 foreach (QuestStarterEnderParsing creatureQuestEnderData in m_creatureQuestEnderDatas)
@@ -781,6 +798,7 @@ namespace WowHeadParser.Entities
         protected NpcVendorParsing[] m_npcVendorDatas;
         protected CreatureLootParsing[] m_creatureLootDatas;
         protected CreatureLootItemParsing[] m_creatureSkinningDatas;
+        protected CreatureLootItemParsing[] m_creaturePickpocketDatas;
         protected CreatureTrainerParsing[] m_creatureTrainerDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestStarterDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestEnderDatas;

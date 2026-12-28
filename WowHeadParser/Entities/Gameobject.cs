@@ -21,6 +21,7 @@ namespace WowHeadParser.Entities
         {
             public int id;
             public int count;
+            public int outof;
             public dynamic modes;
             public int[] stack;
 
@@ -56,8 +57,7 @@ namespace WowHeadParser.Entities
 
         public override List<Entity> GetIdsFromZone(String zoneId, String zoneHtml)
         {
-            String pattern = @"new Listview\(\{template: 'object', id: 'objects', name: WH.TERMS.objects, tabs: tabsRelated, parent: 'lkljbjkb574',(.*)data: (.+)\}\);";
-            String gameobjectJSon = Tools.ExtractJsonFromWithPattern(zoneHtml, pattern, 1);
+            String gameobjectJSon = Tools.ExtractListviewData(zoneHtml, "objects");
 
             List<Entity> tempArray = new List<Entity>();
             if (gameobjectJSon != null)
@@ -97,11 +97,8 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot"))
             {
-                String gameobjectLootPattern = @"new Listview\(\{template: 'item', id: 'contains', name: WH.TERMS.contains,.*data:(.+)}\);";
-                String gameobjectLootCurrencyPattern = @"new Listview\({template: 'currency', id: 'contains-currency', name: WH.TERMS.currencies,.*data:(.+)}\);";
-
-                String gameobjectLootItemJSon = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectLootPattern);
-                String gameobjectLootCurrencyJSon = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectLootCurrencyPattern);
+                String gameobjectLootItemJSon = Tools.ExtractListviewData(gameobjectHtml, "contains");
+                String gameobjectLootCurrencyJSon = Tools.ExtractListviewData(gameobjectHtml, "contains-currency");
                 if (gameobjectLootItemJSon != null || gameobjectLootCurrencyJSon != null)
                 {
                     GameObjectLootItemParsing[] gameobjectLootItemDatas = gameobjectLootItemJSon != null ? JsonConvert.DeserializeObject<GameObjectLootItemParsing[]>(gameobjectLootItemJSon) : new GameObjectLootItemParsing[0];
@@ -113,28 +110,22 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("herbalism"))
             {       
-                String gameobjectHerboPattern = @"new Listview\(\{template: 'item', id: 'herbalism',.*_totalCount: ([0-9]+),.*data: (.+)\}\);";
-
-                String gameobjectHerbalismTotalCount = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectHerboPattern, 0);
-                String gameobjectHerbalismJSon = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectHerboPattern, 1);
+                String gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism");
                 if (gameobjectHerbalismJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectHerbalismDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectHerbalismJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Int32.Parse(gameobjectHerbalismTotalCount), true);
+                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism"), true);
                     optionSelected = true;
                 }
             }
 
             if (IsCheckboxChecked("mining"))
             {
-                String gameobjectMiningPattern = @"new Listview\(\{template: 'item', id: 'mining',.*_totalCount: ([0-9]+),.*data: (.+)\}\);";
-
-                String gameobjectMiningTotalCount = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectMiningPattern, 0);
-                String gameobjectMiningJSon = Tools.ExtractJsonFromWithPattern(gameobjectHtml, gameobjectMiningPattern, 1);
+                String gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "mining");
                 if (gameobjectMiningJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectMiningDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectMiningJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Int32.Parse(gameobjectMiningTotalCount), false);
+                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "mining"), false);
                     optionSelected = true;
                 }
             }
@@ -159,7 +150,11 @@ namespace WowHeadParser.Entities
                 float outof = 0.0f;
                 float percent = 0.0f;
 
-                foreach (String mode in modes)
+                if (gameobjectLootDatas[i].outof > 0)
+                {
+                    percent = (float)gameobjectLootDatas[i].count * 100 / (float)gameobjectLootDatas[i].outof;
+                }
+                else foreach (String mode in modes)
                 {
                     try
                     {
@@ -193,7 +188,8 @@ namespace WowHeadParser.Entities
         {
             for (uint i = 0; i < gameobjectHerbalismOrMiningDatas.Length; ++i)
             {
-                float percent = (float)gameobjectHerbalismOrMiningDatas[i].count * 100 / (float)totalCount;
+                int outof = gameobjectHerbalismOrMiningDatas[i].outof > 0 ? gameobjectHerbalismOrMiningDatas[i].outof : totalCount;
+                float percent = outof > 0 ? (float)gameobjectHerbalismOrMiningDatas[i].count * 100 / (float)outof : 0;
 
                 gameobjectHerbalismOrMiningDatas[i].percent = Tools.NormalizeFloat(percent);
             }
@@ -235,7 +231,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot") && m_gameobjectLootDatas != null)
             {
-                m_gameobjectLootBuilder = new SqlBuilder("gameobject_loot_template", "entry", SqlQueryType.DeleteInsert);
+                m_gameobjectLootBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectLootBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 returnSql += "UPDATE gameobject_template SET data1 = " + m_data.id + " WHERE entry = " + m_data.id + " AND type IN (3, 50);\n";
@@ -274,7 +270,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("herbalism") && m_gameobjectHerbalismDatas != null)
             {
-                m_gameobjectHerbalismBuilder = new SqlBuilder("gameobject_loot_template", "entry", SqlQueryType.InsertIgnore);
+                m_gameobjectHerbalismBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectHerbalismBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 returnSql += "UPDATE gameobject_template SET data1 = " + m_data.id + " WHERE entry = " + m_data.id + " AND type IN (3, 50);\n";
@@ -286,8 +282,8 @@ namespace WowHeadParser.Entities
                                                                    0, // QuestRequired
                                                                    1, // LootMode
                                                                    0, // GroupId
-                                                                   gameobjectHerbalismData.stack[0], // MinCount
-                                                                   gameobjectHerbalismData.stack[1], // MaxCount
+                                                                   gameobjectHerbalismData.stack != null && gameobjectHerbalismData.stack.Length >= 1 ? gameobjectHerbalismData.stack[0] : 1, // MinCount
+                                                                   gameobjectHerbalismData.stack != null && gameobjectHerbalismData.stack.Length >= 2 ? gameobjectHerbalismData.stack[1] : 1, // MaxCount
                                                                    ""); // Comment
 
                 returnSql += m_gameobjectHerbalismBuilder.ToString() + "\n";
@@ -295,7 +291,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("mining") && m_gameobjectMiningDatas != null)
             {
-                m_gameobjectMiningBuilder = new SqlBuilder("gameobject_loot_template", "entry", SqlQueryType.InsertIgnore);
+                m_gameobjectMiningBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectMiningBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
                 returnSql += "UPDATE gameobject_template SET data1 = " + m_data.id + " WHERE entry = " + m_data.id + " AND type IN (3, 50);\n";
@@ -307,8 +303,8 @@ namespace WowHeadParser.Entities
                                                                 0, // QuestRequired
                                                                 1, // LootMode
                                                                 0, // GroupId
-                                                                gameobjectMiningData.stack[0], // MinCount
-                                                                gameobjectMiningData.stack[1], // MaxCount
+                                                                gameobjectMiningData.stack != null && gameobjectMiningData.stack.Length >= 1 ? gameobjectMiningData.stack[0] : 1, // MinCount
+                                                                gameobjectMiningData.stack != null && gameobjectMiningData.stack.Length >= 2 ? gameobjectMiningData.stack[1] : 1, // MaxCount
                                                                 ""); // Comment
 
                 returnSql += m_gameobjectMiningBuilder.ToString() + "\n";

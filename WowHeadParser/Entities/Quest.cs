@@ -32,16 +32,22 @@ namespace WowHeadParser.Entities
             m_builderEnder = new SqlBuilder("creature_questender", "id");
             m_builderEnder.SetFieldsNames("quest");
 
-            m_builderSerieWithPrevious = new SqlBuilder("quest_template_addon", "id", SqlQueryType.Update);
+            m_builderSerieWithPrevious = new SqlBuilder("quest_template_addon", "ID", SqlQueryType.Update);
             m_builderSerieWithPrevious.SetFieldsNames("PrevQuestID", "ExclusiveGroup");
 
-            m_builderSerieWithoutPrevious = new SqlBuilder("quest_template_addon", "id", SqlQueryType.Update);
+            m_builderSerieWithoutPrevious = new SqlBuilder("quest_template_addon", "ID", SqlQueryType.Update);
             m_builderSerieWithoutPrevious.SetFieldsNames("ExclusiveGroup");
 
-            m_builderRequiredTeam = new SqlBuilder("quest_template", "id", SqlQueryType.Update);
+            m_builderRequiredTeam = new SqlBuilder("quest_template", "ID", SqlQueryType.Update);
 
-            m_builderRequiredClass = new SqlBuilder("quest_template_addon", "id", SqlQueryType.Update);
+            m_builderRequiredClass = new SqlBuilder("quest_template_addon", "ID", SqlQueryType.Update);
             m_builderRequiredClass.SetFieldsNames("AllowableClasses");
+
+            m_builderGoStarter = new SqlBuilder("gameobject_queststarter", "id");
+            m_builderGoStarter.SetFieldsNames("quest");
+
+            m_builderGoEnder = new SqlBuilder("gameobject_questender", "id");
+            m_builderGoEnder.SetFieldsNames("quest");
         }
 
         public Quest(int id) : this()
@@ -56,8 +62,7 @@ namespace WowHeadParser.Entities
 
         public override List<Entity> GetIdsFromZone(String zoneId, String zoneHtml)
         {
-            String pattern = @"new Listview\(\{template: 'quest', id: 'quests', name: WH.TERMS.quests, tabs: tabsRelated, parent: 'lkljbjkb574',(.*)data: (.+)\}\);";
-            String creatureJSon = Tools.ExtractJsonFromWithPattern(zoneHtml, pattern, 1);
+            String creatureJSon = Tools.ExtractListviewData(zoneHtml, "quests");
 
             List<Entity> tempArray = new List<Entity>();
             if (creatureJSon != null)
@@ -88,13 +93,39 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("starter/ender"))
             {
-                String dataPattern = @"var myMapper = new Mapper\((.+)\)";
-
-                String questDataJSon = Tools.ExtractJsonFromWithPattern(questHtml, dataPattern);
-                if (questDataJSon != null)
+                // WotLK quest pages list starters/enders as listviews;
+                // the template tells creature from gameobject rows.
+                foreach (String listviewId in new String[] { "starts", "ends" })
                 {
-                    dynamic data = JsonConvert.DeserializeObject<dynamic>(questDataJSon);
-                    SetData(data);
+                    String rowsJson = Tools.ExtractListviewData(questHtml, listviewId);
+                    if (rowsJson == null)
+                        continue;
+
+                    String template = Tools.ExtractListviewTemplate(questHtml, listviewId);
+                    dynamic rows = JsonConvert.DeserializeObject<dynamic>(rowsJson);
+                    List<int> seen = new List<int>();
+                    foreach (dynamic row in rows)
+                    {
+                        int relationId = row["id"].ToObject<int>();
+                        if (seen.Contains(relationId))
+                            continue;
+                        seen.Add(relationId);
+
+                        if (template == "object")
+                        {
+                            if (listviewId == "starts")
+                                m_builderGoStarter.AppendFieldsValue(relationId, m_data.id);
+                            else
+                                m_builderGoEnder.AppendFieldsValue(relationId, m_data.id);
+                        }
+                        else
+                        {
+                            if (listviewId == "starts")
+                                m_builderStarter.AppendFieldsValue(relationId, m_data.id);
+                            else
+                                m_builderEnder.AppendFieldsValue(relationId, m_data.id);
+                        }
+                    }
                     optionSelected = true;
                 }
             }
@@ -227,8 +258,11 @@ namespace WowHeadParser.Entities
                             continue;
 
                         String href = hrefAttr.Value;
-                        String questId = href.Substring(7);
-                        questId = questId.Substring(0, questId.LastIndexOf("/"));
+                        System.Text.RegularExpressions.Match hrefMatch =
+                            System.Text.RegularExpressions.Regex.Match(href, @"quest=(\d+)");
+                        if (!hrefMatch.Success)
+                            continue;
+                        String questId = hrefMatch.Groups[1].Value;
 
                         questInSerieByStep[currentStep].Add(questId);
                     }
@@ -260,25 +294,12 @@ namespace WowHeadParser.Entities
 
         public void SetTeam(bool isAlliance, bool isHorde)
         {
-            switch (GetVersion())
-            {
-                case "9.2.0.42560":
-                {
-                    ulong team = isAlliance ? 6130900294268439629 : isHorde ? 18446744073709551615 : 0;
+            // AzerothCore quest_template.AllowableRaces mask:
+            // Alliance 1101, Horde 690, both/unknown 0 (all races).
+            Int32 races = isAlliance && !isHorde ? 1101 : isHorde && !isAlliance ? 690 : 0;
 
-                    m_builderRequiredTeam.SetFieldsNames("AllowableRaces");
-                    m_builderRequiredTeam.AppendFieldsValue(m_data.id, team);
-                }
-                break;
-                default: // 8.x and 7.x
-                {
-                    Int32 team = isAlliance ? 0 : isHorde ? 1 : -1;
-
-                    m_builderRequiredTeam.SetFieldsNames("requiredTeam");
-                    m_builderRequiredTeam.AppendFieldsValue(m_data.id, team);
-                }
-                break;
-            }
+            m_builderRequiredTeam.SetFieldsNames("AllowableRaces");
+            m_builderRequiredTeam.AppendFieldsValue(m_data.id, races);
         }
 
         public void SetClassRequired(List<String> classIds)
@@ -299,7 +320,8 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("starter/ender"))
             {
-                sqlRequest += m_builderStarter.ToString() + m_builderEnder.ToString();
+                sqlRequest += m_builderStarter.ToString() + m_builderEnder.ToString()
+                    + m_builderGoStarter.ToString() + m_builderGoEnder.ToString();
             }
 
             if (IsCheckboxChecked("serie"))
@@ -325,6 +347,8 @@ namespace WowHeadParser.Entities
 
         protected SqlBuilder m_builderStarter;
         protected SqlBuilder m_builderEnder;
+        protected SqlBuilder m_builderGoStarter;
+        protected SqlBuilder m_builderGoEnder;
         protected SqlBuilder m_builderSerieWithPrevious;
         protected SqlBuilder m_builderSerieWithoutPrevious;
         protected SqlBuilder m_builderRequiredTeam;

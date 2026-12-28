@@ -12,7 +12,8 @@ namespace WowHeadParser
     class Range
     {
         static readonly object locker = new object();
-        const int MAX_WORKER = 20;
+        // Be polite to Wowhead: few parallel page fetches.
+        const int MAX_WORKER = 4;
 
         public Range(MainWindow view, String fileName, String optionName)
         {

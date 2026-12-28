@@ -1,23 +1,49 @@
-# WowheadParser for TrinityCore
-Extracts, parses and outputs SQL information from Wowhead by a single ID, range of IDs or a zone.
+# WowheadParser for AzerothCore (WotLK 3.3.5)
+
+Extracts, parses and outputs SQL information from the WotLK section
+of Wowhead (`https://www.wowhead.com/wotlk/...`) by a single ID,
+range of IDs or a zone, generating SQL for **AzerothCore**
+(`acore_world`).
+
+This fork was adapted from AshamaneProject/WowheadParser, which
+targeted Legion/BFA/Shadowlands retail TrinityCore. Black Market,
+retail DB2 resources and retail-only tables (`npc_trainer`,
+`item_sparse_locale`, `blackmarket_template`, `ChanceOrQuestChance`
+loot columns, ...) were removed or replaced with their AzerothCore
+equivalents (`trainer_spell`, `item_template_locale`, loot
+`Entry/Item/Reference/Chance/...` columns).
 
 ## Current Support
-Unchecked box means the option might be incomplete and/or broken. Eventually all the options below will be checked:
 
-- [ ] Black Market
-- [x] Creature
-- [x] Gameobject
-- [x] Item
-- [x] Quest
-- [ ] Zone
+- [x] Creature (template + model, locale, faction, money, loot,
+      pickpocketing, skinning, vendor, trainer, quest starter/ender)
+- [x] Gameobject (locale, loot, herbalism, mining)
+- [x] Item (locale, creates, loot, dropped by, sold by)
+- [x] Quest (starter/ender incl. gameobjects, serie, class, team)
+- [x] Zone (fishing loot; zone mode lists creatures/objects/quests)
 
-The supported WoW versions are:
+Supported WoW version: **3.3.5.12340 (Wrath of the Lich King)**.
 
-- 7.3.5.26972 (Legion)
-- 8.0.1.28153 (BFA)
-- 9.2.0.42560 (SL)
+## Notes before importing generated SQL
+
+- The tool only writes `.sql` files; it never connects to a
+  database. Review every file, back up `acore_world`, then import.
+- Drop chances come from Wowhead user data (`count`/`outof`) and can
+  differ from the stock AzerothCore tables. Raid difficulty variants
+  are separate creature entries in AzerothCore; parse the exact
+  entry you want.
+- Vendor items that cost emblems/items are skipped with a comment,
+  because the page does not give the `ItemExtendedCost` id and
+  inserting them with `ExtendedCost = 0` would make them free.
+- Trainer spells are generated with `TrainerId` = creature entry,
+  plus `INSERT IGNORE` rows for `trainer` and
+  `creature_default_trainer`. Check `trainer.Type`/`Requirement`
+  and any existing default trainer by hand.
+- Deletes only remove the exact key+item pairs being inserted, so
+  unrelated custom rows survive.
 
 ## Screenshots
+
 Design is not final *(is it ever?)*.
 
 ![Main Window](imgs/main.png)

@@ -22,7 +22,7 @@ namespace WowHeadParser
             esES = 6,
             esMX = 7,
             ruRU = 8,
-            ptPT = 9,
+            ptBR = 9,
             itIT = 10,
         };
 
@@ -34,7 +34,6 @@ namespace WowHeadParser
             comboBoxChoice.Items.Add("Range");
             comboBoxChoice.Items.Add("Zone");
 
-            comboBoxEntity.Items.Add("BlackMarket");
             comboBoxEntity.Items.Add("Creature");
             comboBoxEntity.Items.Add("Gameobject");
             comboBoxEntity.Items.Add("Item");
@@ -51,9 +50,7 @@ namespace WowHeadParser
 
             comboBoxChoice.SelectedIndex = 0;
 
-            comboBoxVersion.Items.Add("9.2.0.42560");
-            comboBoxVersion.Items.Add("8.0.1.28153");
-            comboBoxVersion.Items.Add("7.3.5.26972");
+            comboBoxVersion.Items.Add("3.3.5.12340");
             comboBoxVersion.SelectedIndex = 0;
 
             HideToTextbox(true);
@@ -87,7 +84,7 @@ namespace WowHeadParser
                 case "es": Properties.Settings.Default.localIndex = (int)LocaleConstant.esES; break;
                 case "de": Properties.Settings.Default.localIndex = (int)LocaleConstant.deDE; break;
                 case "it": Properties.Settings.Default.localIndex = (int)LocaleConstant.itIT; break;
-                case "pt": Properties.Settings.Default.localIndex = (int)LocaleConstant.ptPT; break;
+                case "pt": Properties.Settings.Default.localIndex = (int)LocaleConstant.ptBR; break;
                 case "ru": Properties.Settings.Default.localIndex = (int)LocaleConstant.ruRU; break;
                 default: Properties.Settings.Default.localIndex = (int)LocaleConstant.frFR; break;
             }
@@ -108,7 +105,7 @@ namespace WowHeadParser
         {
             Boolean success = false;
             setProgressBar(0);
-            if (comboBoxEntity.SelectedIndex == 0 || comboBoxEntity.SelectedIndex == 5)
+            if (comboBoxEntity.SelectedIndex < 0)
             {
                 System.Windows.Forms.MessageBox.Show("Not implemented.", "Error!");
                 return success;
@@ -238,17 +235,6 @@ namespace WowHeadParser
             }
         }
 
-        private bool hasHealthFiles()
-        {
-            string path = "Ressources";
-            DirectoryInfo dir = new DirectoryInfo(path);
-
-            var files = dir.GetFiles("NPCTotalHP*.txt");
-            if (files.Length < 7) // Legion/BFA = 7 files
-                return false;
-
-            return true;
-        }
 
         private void comboBoxEntity_SelectedIndexChanged(object sender, EventArgs e)
         {
@@ -259,21 +245,11 @@ namespace WowHeadParser
 
             switch (comboBoxEntity.SelectedIndex)
             {
-                // Black Market
-                case 0:
-                {
-                    leftDataGroup.Show();
-                    leftDataGroup.Text = "Data";
-                    leftListView.Items.Add("Debug");
-                    break;
-                }
                 // Creature
-                case 1:
+                case 0:
                 {
                     HideDataGroups(false);
                     leftDataGroup.Text = "Data";
-                    if (hasHealthFiles()) // hide if files not present
-                        leftListView.Items.Add("health modifier");
                     leftListView.Items.Add("is dungeon/raid boss");
                     leftListView.Items.Add("locale");
                     leftListView.Items.Add("money");
@@ -281,6 +257,7 @@ namespace WowHeadParser
                     leftListView.Items.Add("template");
                     rightDataGroup.Text = "Extra";
                     rightListView.Items.Add("loot");
+                    rightListView.Items.Add("pickpocketing");
                     rightListView.Items.Add("quest starter");
                     rightListView.Items.Add("quest ender");
                     rightListView.Items.Add("skinning");
@@ -289,7 +266,7 @@ namespace WowHeadParser
                     break;
                 }
                 // Gameobject
-                case 2:
+                case 1:
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
@@ -300,18 +277,19 @@ namespace WowHeadParser
                     break;
                 }
                 // Item
-                case 3:
+                case 2:
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
                     leftListView.Items.Add("create item");
                     leftListView.Items.Add("dropped by");
+                    leftListView.Items.Add("sold by");
                     leftListView.Items.Add("locale");
                     leftListView.Items.Add("loot");
                     break;
                 }
                 // Quest
-                case 4:
+                case 3:
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
@@ -322,7 +300,7 @@ namespace WowHeadParser
                     break;
                 }
                 // Zone
-                case 5:
+                case 4:
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
@@ -352,12 +330,11 @@ namespace WowHeadParser
         {
             switch (Properties.Settings.Default.selectedEntity)
             {
-                case 0: return new BlackMarket(id);
-                case 1: return new Creature(id);
-                case 2: return new Gameobject(id);
-                case 3: return new Item(id);
-                case 4: return new Quest(id);
-                case 5: return new ZoneEntity(id);
+                case 0: return new Creature(id);
+                case 1: return new Gameobject(id);
+                case 2: return new Item(id);
+                case 3: return new Quest(id);
+                case 4: return new ZoneEntity(id);
             }
 
             return null;

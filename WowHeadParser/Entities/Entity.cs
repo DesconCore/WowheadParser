@@ -30,7 +30,11 @@ namespace WowHeadParser.Entities
 
         static public void ReloadWowheadBaseUrl()
         {
-            m_baseWowheadUrl = "https://" + Properties.Settings.Default.wowheadLocale + ".wowhead.com";
+            // WotLK pages live under /wotlk, with the locale as the
+            // next path segment (www = English, no segment).
+            String locale = Properties.Settings.Default.wowheadLocale;
+            m_baseWowheadUrl = "https://www.wowhead.com/wotlk" +
+                (locale == "www" || String.IsNullOrEmpty(locale) ? "" : "/" + locale);
         }
 
         public virtual String GetWowheadUrl() { return ""; }
