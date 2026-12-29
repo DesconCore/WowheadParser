@@ -92,6 +92,14 @@ targeting pack is required. No NuGet restore is needed:
 `Newtonsoft.Json.dll` is referenced directly from the project
 folder.
 
+The program version shown in the window title is stamped at
+build time: a local build uses the newest Git version tag in
+your clone (run `git fetch --tags` if a fresh release tag is
+missing), a build without Git or tags uses the fallback
+version from the project file, and a GitHub Actions release
+build uses the release tag. That keeps the startup update
+check from offering a version you already built yourself.
+
 Alternatively, let GitHub compile it for you: **Actions** tab >
 **Build WowheadParser** > **Run workflow** builds the program on
 a GitHub Windows runner and gives back a ready-to-use zip as the

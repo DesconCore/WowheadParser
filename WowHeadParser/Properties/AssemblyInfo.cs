@@ -32,6 +32,8 @@ using System.Runtime.InteropServices;
 // Vous pouvez spécifier toutes les valeurs ou indiquer les numéros de build et de révision par défaut 
 // en utilisant '*', comme indiqué ci-dessous :
 // [assembly: AssemblyVersion("1.0.*")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+// The version attributes (AssemblyVersion, AssemblyFileVersion
+// and AssemblyInformationalVersion) are generated at build time
+// by StampVersion.ps1 - see WowHeadParser.csproj. Local builds
+// stamp the newest Git version tag, GitHub Actions stamps the
+// release tag, so do not add fixed version attributes here.
