@@ -301,6 +301,7 @@ namespace WowHeadParser
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
+                    leftListView.Items.Add("template");
                     leftListView.Items.Add("create item");
                     leftListView.Items.Add("dropped by");
                     leftListView.Items.Add("sold by");

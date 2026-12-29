@@ -97,6 +97,9 @@ namespace WowHeadParser.Entities
             if (IsCheckboxChecked("locale"))
                 optionSelected = true;
 
+            if (IsCheckboxChecked("template"))
+                optionSelected = true;
+
             /* We currently don't use an item's quality for anything
             String qualityPattern = @"_\[" + m_data.id + @"\]" + "={\"name_frfr\":\"(?:.+?)\",\"quality\":([0-9])";
 
@@ -167,6 +170,47 @@ namespace WowHeadParser.Entities
             if (m_data.id == 0 || isError)
                 return returnSql;
 
+            if (IsCheckboxChecked("template"))
+            {
+                if (!String.IsNullOrEmpty(m_data.name))
+                {
+                    // Only fields Wowhead actually gave us: writing 0/'' for the
+                    // rest would overwrite good item_template data (a quest item
+                    // like Shadowmourne has no dropped-by/sold-by list at all,
+                    // so template is the SQL it can produce).
+                    List<String> fields = new List<String>();
+                    List<String> values = new List<String>();
+
+                    fields.Add("name");
+                    values.Add(m_data.name);
+
+                    if (m_data.quality > 0)
+                    {
+                        fields.Add("Quality");
+                        values.Add(m_data.quality.ToString());
+                    }
+
+                    if (m_data.level > 0)
+                    {
+                        fields.Add("ItemLevel");
+                        values.Add(m_data.level.ToString());
+                    }
+
+                    if (!String.IsNullOrEmpty(m_data.description))
+                    {
+                        fields.Add("description");
+                        values.Add(m_data.description);
+                    }
+
+                    SqlBuilder itemTemplateBuilder = new SqlBuilder("item_template", "entry", SqlQueryType.InsertOrUpdate);
+                    itemTemplateBuilder.SetFieldsNames(fields.ToArray());
+                    itemTemplateBuilder.AppendFieldsValue(m_data.id, values.ToArray());
+                    returnSql += itemTemplateBuilder.ToString() + "\n";
+                }
+                else
+                    returnSql += "-- Template skipped: item name not found on the Wowhead page.\n";
+            }
+
             if (IsCheckboxChecked("locale"))
             {
                 int localeIndex = Properties.Settings.Default.localIndex;
@@ -195,9 +239,12 @@ namespace WowHeadParser.Entities
                     m_itemLocalesBuilder.AppendFieldsValue(m_data.id, locale, m_data.name ?? "", m_data.description ?? "");
                     returnSql += m_itemLocalesBuilder.ToString() + "\n";
                 }
+                else
+                    returnSql += "-- Locale skipped: English (www) has no item_template_locale row; pick another language, or use template for the English name.\n";
             }
 
-            if (IsCheckboxChecked("create item") && m_itemCreateItemDatas != null)
+            if (IsCheckboxChecked("create item") && m_itemCreateItemDatas != null && m_itemCreateItemDatas.Length > 0
+                && m_itemSpellDatas != null && m_itemSpellDatas.Length > 0)
             {
                 m_spellLootTemplateBuilder = new SqlBuilder("spell_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
 
@@ -291,6 +338,22 @@ namespace WowHeadParser.Entities
 
                 returnSql += m_itemSoldByBuilder.ToString() + "\n";
             }
+
+            // Checked options with no list on the page explain themselves in
+            // the .sql instead of leaving an empty file (quest/crafted items
+            // such as Shadowmourne are not dropped, sold or containers).
+            if (IsCheckboxChecked("create item") && (m_itemCreateItemDatas == null || m_itemCreateItemDatas.Length == 0
+                || m_itemSpellDatas == null || m_itemSpellDatas.Length == 0))
+                returnSql += "-- Create item: no creates/reagent-for list on the Wowhead page for item " + m_data.id + ".\n";
+
+            if (IsCheckboxChecked("loot") && (m_itemLootTemplateDatas == null || m_itemLootTemplateDatas.Length == 0))
+                returnSql += "-- Loot: item " + m_data.id + " contains nothing on the Wowhead page (not a container).\n";
+
+            if (IsCheckboxChecked("dropped by") && (m_itemDroppedByDatas == null || m_itemDroppedByDatas.Length == 0))
+                returnSql += "-- Dropped by: no creature drops item " + m_data.id + " on the Wowhead page (quest/crafted items have no drops list).\n";
+
+            if (IsCheckboxChecked("sold by") && (m_itemSoldByDatas == null || m_itemSoldByDatas.Length == 0))
+                returnSql += "-- Sold by: no vendor sells item " + m_data.id + " on the Wowhead page.\n";
 
             return returnSql;
         }
