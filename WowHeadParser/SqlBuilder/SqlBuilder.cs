@@ -46,6 +46,8 @@ namespace Sql
 
         public List<SqlItem> _items = new List<SqlItem>(64);
 
+        private HashSet<string> _seenRows = new HashSet<string>();
+
         private StringBuilder _content = new StringBuilder(8196);
 
         /// <summary>
@@ -116,10 +118,10 @@ namespace Sql
             List<string> values = new List<string>(args.Length);
             for (int i = 0; i < args.Length; ++i)
             {
-                values.Add(args[i]);
+                values.Add(args[i] ?? string.Empty);
             }
 
-            _items.Add(new SqlItem(key, values));
+            AddItem(key, values);
         }
 
         /// <summary>
@@ -135,10 +137,29 @@ namespace Sql
             List<string> values = new List<string>(args.Length);
             for (int i = 0; i < args.Length; ++i)
             {
-                values.Add(args[i].ToString());
+                values.Add(args[i] == null ? string.Empty : args[i].ToString());
             }
 
+            AddItem(key, values);
+        }
+
+        // Exact duplicate rows (same key, same values) are dropped:
+        // a listview repeating an item must not insert it twice.
+        private void AddItem(object key, List<string> values)
+        {
+            string signature = key + "\u001f" + string.Join("\u001f", values.ToArray());
+            if (!_seenRows.Add(signature))
+                return;
             _items.Add(new SqlItem(key, values));
+        }
+
+        // MySQL string escaping: backslash first, then quotes, so a
+        // name ending in a backslash cannot escape the closing quote.
+        private static string Escape(string value)
+        {
+            if (string.IsNullOrEmpty(value))
+                return string.Empty;
+            return value.Replace("\\", "\\\\").Replace("'", "''");
         }
 
         /// <summary>
@@ -197,16 +218,19 @@ namespace Sql
                 StringBuilder contentInternal = new StringBuilder(1024);
                 {
                     contentInternal.AppendFormat("UPDATE `{0}` SET ", _tableName);
-                    for (int j = 0; j < item.Count; ++j)
+                    for (int j = 0; j < item.Count && j < _fields.Count; ++j)
                     {
                         if (!AllowNullValue && string.IsNullOrWhiteSpace(item[j]))
                             continue;
 
-                        contentInternal.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = '{1}', ", _fields[j], item[j].Replace("'", "''"));
+                        contentInternal.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = '{1}', ", _fields[j], Escape(item[j]));
                         notEmpty = true;
                     }
-                    contentInternal.Remove(contentInternal.Length - 2, 2);
-                    contentInternal.AppendFormat(" WHERE `{0}` = {1};", _keyName, item.Key).AppendLine();
+                    if (notEmpty)
+                    {
+                        contentInternal.Remove(contentInternal.Length - 2, 2);
+                        contentInternal.AppendFormat(" WHERE `{0}` = {1};", _keyName, item.Key).AppendLine();
+                    }
 
                     if (notEmpty)
                         _content.Append(contentInternal.ToString());
@@ -231,13 +255,13 @@ namespace Sql
                 tableNames.AppendFormat("INSERT INTO `{0}` (`{1}`, ", _tableName, _keyName);
                 tableValues.AppendFormat(") VALUES ({0}, ", item.Key);
                 tableUpdates.AppendFormat(") ON DUPLICATE KEY UPDATE ");  
-                for (int j = 0; j < item.Count; ++j)
+                for (int j = 0; j < item.Count && j < _fields.Count; ++j)
                 {
                     if (!AllowNullValue && string.IsNullOrWhiteSpace(item[j]))
                         continue;
 
                     tableNames.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}`, ", _fields[j]);
-                    tableValues.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", item[j].Replace("'", "''"));
+                    tableValues.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", Escape(item[j]));
                     tableUpdates.AppendFormat(NumberFormatInfo.InvariantInfo, "`{0}` = VALUES(`{1}`), ", _fields[j], _fields[j]);
                     notEmpty = true;
                 }
@@ -283,7 +307,7 @@ namespace Sql
                 {
                     _content.AppendFormat("DELETE FROM `{0}` WHERE `{1}` = '{2}' AND `{3}` = '{4}';",
                         _tableName, _keyName, item.Key, _fields[0],
-                        item[0].Replace("'", "''")).AppendLine();
+                        Escape(item[0])).AppendLine();
                 }
             }
 
@@ -309,7 +333,8 @@ namespace Sql
                 for (int i = 0; i < _fields.Count; ++i)
                     _content.AppendFormat("`{0}`, ", _fields[i]);
 
-                _content.Remove(_content.Length - 2, 2);
+                if (_fields.Count > 0)
+                    _content.Remove(_content.Length - 2, 2);
                 _content.Append(")");
             }
             _content.AppendLine(" VALUES");
@@ -321,7 +346,7 @@ namespace Sql
                 _content.AppendFormat("('{0}', ", item.Key);
                 for (int j = 0; j < item.Count; ++j)
                 {
-                    _content.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", item[j].Replace("'", "''"));
+                    _content.AppendFormat(NumberFormatInfo.InvariantInfo, "'{0}', ", Escape(item[j]));
                 }
                 _content.Remove(_content.Length - 2, 2);
                 _content.AppendFormat("){0}", i < _items.Count - 1 ? "," : ";").AppendLine();

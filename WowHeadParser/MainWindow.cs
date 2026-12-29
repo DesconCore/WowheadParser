@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using WowHeadParser.Entities;
 
@@ -76,10 +77,29 @@ namespace WowHeadParser
 
             ids = new List<String>();
             currentId = 0;
+            m_parseButtonText = parseBtn.Text;
+
+            // Restore the entity and the options checked last time, so
+            // reopening the program does not mean ticking boxes again.
+            int savedEntity = Properties.Settings.Default.selectedEntity;
+            if (savedEntity < 0 || savedEntity >= comboBoxEntity.Items.Count)
+                savedEntity = 0;
+            comboBoxEntity.SelectedIndex = savedEntity;
+            RestoreCheckedOptions();
+
+            ToolTip tips = new ToolTip();
+            tips.SetToolTip(textBoxFrom,
+                "One ID, several IDs (3, 5, 9), a range (3-10) or a pasted Wowhead URL");
+            tips.SetToolTip(leftListView, "Ctrl+A: check all   Ctrl+D: uncheck all");
+            tips.SetToolTip(rightListView, "Ctrl+A: check all   Ctrl+D: uncheck all");
+            leftListView.KeyDown += OptionsListKeyDown;
+            rightListView.KeyDown += OptionsListKeyDown;
+            CheckParsable();
         }
 
         private void MainWindow_Load(object sender, EventArgs e)
         {
+            comboBoxLocale.SelectedIndex = 0;
             for (int i = 0; i < comboBoxLocale.Items.Count; ++i)
                 if (Properties.Settings.Default.wowheadLocale == (String)comboBoxLocale.Items[i])
                     comboBoxLocale.SelectedIndex = i;
@@ -87,6 +107,33 @@ namespace WowHeadParser
 
         private void parseBtn_Click(object sender, EventArgs e)
         {
+            // While parsing, the same button is the Stop button: the
+            // entity being fetched finishes, the rest is skipped.
+            if (m_isParsing)
+            {
+                m_cancelRequested = true;
+                if (m_currentRange != null)
+                    m_currentRange.Cancel();
+                if (m_currentZone != null)
+                    m_currentZone.Cancel();
+                parseBtn.Enabled = false;
+                parseBtn.Text = "Stopping...";
+                return;
+            }
+
+            List<String> parsedIds = ExtractIds(textBoxFrom.Text);
+            if (parsedIds.Count == 0)
+            {
+                MessageBox.Show("Enter at least one numeric ID, several IDs (3, 5, 9), " +
+                    "a range (3-10) or paste a Wowhead URL.", "WowHeadParser");
+                return;
+            }
+            if (comboBoxChoice.SelectedIndex == 1 && ExtractIds(textBoxTo.Text).Count == 0)
+            {
+                MessageBox.Show("Enter the last ID of the range.", "WowHeadParser");
+                return;
+            }
+
             String selectedLocale = comboBoxLocale.Items[comboBoxLocale.SelectedIndex].ToString();
             String selectedVersion = comboBoxVersion.Items[comboBoxVersion.SelectedIndex].ToString();
             Properties.Settings.Default.wowheadLocale = selectedLocale;
@@ -109,13 +156,23 @@ namespace WowHeadParser
 
             Properties.Settings.Default.Save();
 
-            ids = new List<String>(textBoxFrom.Text.Split(' '));
+            ids = parsedIds;
+            currentId = 0;
+            m_cancelRequested = false;
             m_optionName = "_" + comboBoxEntity.Items[comboBoxEntity.SelectedIndex].ToString();
             m_fileName = Tools.GetFileNameForCurrentTime(m_optionName);
+            Tools.AppendSql(m_fileName,
+                "-- Entity: " + comboBoxEntity.Items[comboBoxEntity.SelectedIndex] +
+                " | Locale: " + selectedLocale +
+                " | Options: " + String.Join(", ", CheckedOptionNames()) + "\r\n");
+            m_isParsing = true;
             if (StartParsing())
                 SetStartButtonEnableState(false);
             else
+            {
+                m_isParsing = false;
                 SetStartButtonEnableState(true);
+            }
          
         }
 
@@ -135,25 +192,31 @@ namespace WowHeadParser
                 {
                     int firstId = Int32.Parse(ids[currentId]);
 
-                    Range range = new Range(this, m_fileName, m_optionName);
-                    success = range.StartParsing(firstId, firstId);
+                    m_currentRange = new Range(this, m_fileName, m_optionName);
+                    success = m_currentRange.StartParsing(firstId, firstId);
 
                     break;
                 }
                 case 1:
                 {
-                    int firstId = Int32.Parse(textBoxFrom.Text);
-                    int lastId = Int32.Parse(textBoxTo.Text);
+                    int firstId = Int32.Parse(ExtractIds(textBoxFrom.Text)[0]);
+                    int lastId = Int32.Parse(ExtractIds(textBoxTo.Text)[0]);
+                    if (lastId < firstId)
+                    {
+                        int swap = firstId;
+                        firstId = lastId;
+                        lastId = swap;
+                    }
 
-                    Range range = new Range(this, m_fileName, m_optionName);
-                    success = range.StartParsing(firstId, lastId);
+                    m_currentRange = new Range(this, m_fileName, m_optionName);
+                    success = m_currentRange.StartParsing(firstId, lastId);
 
                     break;
                 }
                 case 2:
                 {
-                    Zone zone = new Zone(this, m_optionName, m_fileName);
-                    success = zone.StartParsing(ids[currentId]);
+                    m_currentZone = new Zone(this, m_optionName, m_fileName);
+                    success = m_currentZone.StartParsing(ids[currentId]);
 
                     break;
                 }
@@ -164,13 +227,108 @@ namespace WowHeadParser
 
         public void SetStartButtonEnableState(bool state)
         {
-            parseBtn.Enabled = state;
+            if (state)
+            {
+                m_isParsing = false;
+                m_currentRange = null;
+                m_currentZone = null;
+                parseBtn.Text = m_parseButtonText;
+                CheckParsable();
+            }
+            else
+            {
+                // Parsing: the button stays enabled as Stop.
+                parseBtn.Enabled = true;
+                parseBtn.Text = "Stop";
+            }
+        }
+
+        // Accepts "3", "3, 5 9", "3-10" and pasted Wowhead URLs such
+        // as https://www.wowhead.com/wotlk/object=2040/mithril-deposit
+        // Duplicates are removed, order is kept.
+        public static List<String> ExtractIds(String text)
+        {
+            List<String> result = new List<String>();
+            if (String.IsNullOrWhiteSpace(text))
+                return result;
+
+            MatchCollection urls = Regex.Matches(text,
+                @"(?:npc|item|object|quest|zone)=(\d+)", RegexOptions.IgnoreCase);
+            if (urls.Count > 0)
+            {
+                foreach (Match match in urls)
+                    if (!result.Contains(match.Groups[1].Value))
+                        result.Add(match.Groups[1].Value);
+                return result;
+            }
+
+            foreach (String token in Regex.Split(text, @"[\s,;]+"))
+            {
+                Match range = Regex.Match(token, @"^(\d+)\s*-\s*(\d+)$");
+                if (range.Success)
+                {
+                    int from = Int32.Parse(range.Groups[1].Value);
+                    int to = Int32.Parse(range.Groups[2].Value);
+                    if (to < from) { int swap = from; from = to; to = swap; }
+                    // Safety cap so a typo cannot queue a million pages.
+                    if (to - from > 10000)
+                        to = from + 10000;
+                    for (int id = from; id <= to; ++id)
+                        if (!result.Contains(id.ToString()))
+                            result.Add(id.ToString());
+                    continue;
+                }
+                if (Regex.IsMatch(token, @"^\d+$") && !result.Contains(token))
+                    result.Add(token);
+            }
+            return result;
+        }
+
+        private List<String> CheckedOptionNames()
+        {
+            List<String> names = new List<String>();
+            for (int i = 0; i < leftListView.Items.Count; ++i)
+                if (leftListView.Items[i].Checked)
+                    names.Add(leftListView.Items[i].Text);
+            for (int i = 0; i < rightListView.Items.Count; ++i)
+                if (rightListView.Items[i].Checked)
+                    names.Add(rightListView.Items[i].Text);
+            return names;
+        }
+
+        private void RestoreCheckedOptions()
+        {
+            if (Properties.Settings.Default.checkedList == null)
+                return;
+            foreach (ListView list in new ListView[] { leftListView, rightListView })
+                for (int i = 0; i < list.Items.Count; ++i)
+                    if (Properties.Settings.Default.checkedList.Contains(list.Items[i].Text))
+                        list.Items[i].Checked = true;
+        }
+
+        private void OptionsListKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!e.Control)
+                return;
+            ListView list = sender as ListView;
+            if (list == null)
+                return;
+            if (e.KeyCode == Keys.A || e.KeyCode == Keys.D)
+            {
+                for (int i = 0; i < list.Items.Count; ++i)
+                    list.Items[i].Checked = e.KeyCode == Keys.A;
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+                CheckParsable();
+            }
         }
 
         public void setProgressBar(int progress)
         {
             if (progress < 0)
                 progress = 0;
+            if (progress > 100)
+                progress = 100;
 
             this.progressBar1.Value = progress;
             this.ProgressBarValue.Text = progress + "%";
@@ -178,6 +336,8 @@ namespace WowHeadParser
 
         public void SetTimeLeft(int seconds)
         {
+            if (seconds < 0)
+                seconds = 0;
             int hours = seconds / 3600;
             seconds %= 3600;
 
@@ -189,7 +349,7 @@ namespace WowHeadParser
 
         public void SetWorkDone()
         {
-            if (ids.Count > ++currentId)
+            if (!m_cancelRequested && ids.Count > ++currentId)
             {
                 StartParsing();
 
@@ -200,9 +360,21 @@ namespace WowHeadParser
             {
                 setProgressBar(100);
                 timeLeftLabel.Text = "Finished";
+                bool wasCancelled = m_cancelRequested;
+                m_cancelRequested = false;
                 SetStartButtonEnableState(true);
                 if (!String.IsNullOrEmpty(m_fileName))
-                    MessageBox.Show("SQL saved to:\r\n" + m_fileName, "WowHeadParser");
+                {
+                    DialogResult open = MessageBox.Show(
+                        (wasCancelled ? "Stopped. SQL saved to:\r\n" : "SQL saved to:\r\n") +
+                        m_fileName + "\r\n\r\nOpen the file now?",
+                        "WowHeadParser", MessageBoxButtons.YesNo);
+                    if (open == DialogResult.Yes)
+                    {
+                        try { System.Diagnostics.Process.Start(m_fileName); }
+                        catch { /* No .sql association: the path is above. */ }
+                    }
+                }
                 currentId = 0;
                 if (m_zeroPercentLootChance)
                 {
@@ -373,6 +545,11 @@ namespace WowHeadParser
         }
 
         public static bool m_zeroPercentLootChance;
+        private bool m_isParsing;
+        private bool m_cancelRequested;
+        private Range m_currentRange;
+        private Zone m_currentZone;
+        private String m_parseButtonText;
         private int currentId;
         private List<String> ids;
         private String m_fileName;

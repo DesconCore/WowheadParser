@@ -59,6 +59,8 @@ namespace WowHeadParser.Entities
 
         public bool IsCheckboxChecked(String checkboxName)
         {
+            if (Properties.Settings.Default.checkedList == null)
+                return false;
             for (int i = 0; i < Properties.Settings.Default.checkedList.Count; ++i)
                 if (Properties.Settings.Default.checkedList[i] == checkboxName)
                     return true;

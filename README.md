@@ -17,12 +17,30 @@ equivalents (`trainer_spell`, `item_template_locale`, loot
 
 - [x] Creature (template + model, locale, faction, money, loot,
       pickpocketing, skinning, vendor, trainer, quest starter/ender)
-- [x] Gameobject (locale, loot, herbalism, mining)
-- [x] Item (locale, creates, loot, dropped by, sold by)
-- [x] Quest (starter/ender incl. gameobjects, serie, class, team)
+- [x] Gameobject (template, locale, loot, herbalism, mining)
+- [x] Item (template, locale, creates, loot, dropped by, sold by)
+- [x] Quest (template, starter/ender incl. gameobjects, serie, class, team)
 - [x] Zone (fishing loot; zone mode lists creatures/objects/quests)
 
 Supported WoW version: **3.3.5.12340 (Wrath of the Lich King)**.
+
+## Using it
+
+- The ID box accepts one ID (`2040`), several IDs (`3, 5, 9`), a
+  range (`3-10`) or a pasted Wowhead URL
+  (`https://www.wowhead.com/wotlk/object=2040/mithril-deposit`).
+  Duplicates are removed.
+- The entity and the checked options are remembered between runs.
+  Inside an options list, **Ctrl+A** checks everything and
+  **Ctrl+D** unchecks everything.
+- While parsing, the Parse button becomes **Stop**: the entity
+  being fetched finishes, the rest is skipped.
+- Every generated file starts with the entity/locale/options used
+  and ends with a summary line (processed / with SQL / empty /
+  failed). Options that found no data on the page explain
+  themselves as `--` comments instead of producing an empty file.
+- SQL is saved in the `SQL` folder beside the exe; when parsing
+  finishes the program offers to open the file.
 
 ## Notes before importing generated SQL
 
