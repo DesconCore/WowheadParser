@@ -158,6 +158,42 @@ namespace WowHeadParser.Entities
                 }
             }
 
+            // More Wowhead lists that map straight to AzerothCore:
+            // disenchanting/prospecting/milling yields and the
+            // chests/containers this item is contained in.
+            foreach (String extraOption in new String[] { "disenchanting", "prospecting", "milling" })
+            {
+                if (!IsCheckboxChecked(extraOption))
+                    continue;
+                String extraJson = Tools.ExtractListviewData(itemHtml, extraOption);
+                if (extraJson == null)
+                    continue;
+                ItemLootTemplateParsing[] extraDatas =
+                    JsonConvert.DeserializeObject<ItemLootTemplateParsing[]>(extraJson);
+                if (extraOption == "disenchanting") m_itemDisenchantDatas = extraDatas;
+                else if (extraOption == "prospecting") m_itemProspectingDatas = extraDatas;
+                else m_itemMillingDatas = extraDatas;
+                optionSelected = true;
+            }
+
+            if (IsCheckboxChecked("contained in"))
+            {
+                String containedObjectJson = Tools.ExtractListviewData(itemHtml, "contained-in-object");
+                if (containedObjectJson != null)
+                {
+                    m_itemContainedObjectDatas =
+                        JsonConvert.DeserializeObject<ItemLootTemplateParsing[]>(containedObjectJson);
+                    optionSelected = true;
+                }
+                String containedItemJson = Tools.ExtractListviewData(itemHtml, "contained-in-item");
+                if (containedItemJson != null)
+                {
+                    m_itemContainedItemDatas =
+                        JsonConvert.DeserializeObject<ItemLootTemplateParsing[]>(containedItemJson);
+                    optionSelected = true;
+                }
+            }
+
             if (optionSelected || entityFound)
                 return true;
             return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
@@ -194,6 +230,17 @@ namespace WowHeadParser.Entities
                     {
                         fields.Add("ItemLevel");
                         values.Add(m_data.level.ToString());
+                    }
+
+                    // class/subclass come with the entity data but
+                    // were never written; class 0 (consumable) is
+                    // only trusted when a subclass came with it.
+                    if (m_data.classs > 0 || m_data.subclass > 0)
+                    {
+                        fields.Add("class");
+                        values.Add(m_data.classs.ToString());
+                        fields.Add("subclass");
+                        values.Add(m_data.subclass.ToString());
                     }
 
                     if (!String.IsNullOrEmpty(m_data.description))
@@ -339,6 +386,71 @@ namespace WowHeadParser.Entities
                 returnSql += m_itemSoldByBuilder.ToString() + "\n";
             }
 
+            // Disenchanting: AzerothCore keys disenchant_loot_template
+            // by item_template.DisenchantID, conventionally
+            // ItemLevel * 100 + Quality (shared by similar items).
+            // The UPDATE only fills an empty DisenchantID, so a
+            // custom value is never overwritten; if the item already
+            // has a different one, the comment says to check by hand.
+            if (IsCheckboxChecked("disenchanting") && m_itemDisenchantDatas != null
+                && m_itemDisenchantDatas.Length > 0)
+            {
+                if (m_data.level > 0 && m_data.quality > 0)
+                {
+                    int disenchantId = m_data.level * 100 + m_data.quality;
+                    returnSql += "-- Disenchanting uses DisenchantID " + disenchantId
+                        + " (ItemLevel * 100 + Quality); if item " + m_data.id
+                        + " already has a different DisenchantID, check by hand.\n";
+                    returnSql += "UPDATE item_template SET DisenchantID = " + disenchantId
+                        + " WHERE entry = " + m_data.id + " AND DisenchantID = 0;\n";
+                    returnSql += BuildExtraLootSql("disenchant_loot_template", disenchantId, m_itemDisenchantDatas);
+                }
+                else
+                    returnSql += "-- Disenchanting skipped: item level/quality not found, cannot compute DisenchantID for item " + m_data.id + ".\n";
+            }
+
+            // Prospecting/milling loot is keyed by the item entry.
+            if (IsCheckboxChecked("prospecting") && m_itemProspectingDatas != null
+                && m_itemProspectingDatas.Length > 0)
+                returnSql += BuildExtraLootSql("prospecting_loot_template", m_data.id, m_itemProspectingDatas);
+
+            if (IsCheckboxChecked("milling") && m_itemMillingDatas != null
+                && m_itemMillingDatas.Length > 0)
+                returnSql += BuildExtraLootSql("milling_loot_template", m_data.id, m_itemMillingDatas);
+
+            // Contained in: reverse loot - this item inside chests
+            // (gameobject_loot_template) and container items
+            // (item_loot_template), with the chance from the page.
+            if (IsCheckboxChecked("contained in") && m_itemContainedObjectDatas != null
+                && m_itemContainedObjectDatas.Length > 0)
+            {
+                SqlBuilder containedObjectBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
+                containedObjectBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
+                foreach (ItemLootTemplateParsing containedData in m_itemContainedObjectDatas)
+                {
+                    returnSql += "UPDATE gameobject_template SET data1 = " + containedData.id
+                        + " WHERE entry = " + containedData.id + " AND type IN (3, 50) AND data1 = 0;\n";
+                    containedObjectBuilder.AppendFieldsValue(containedData.id, m_data.id, 0,
+                        ExtraLootPercent(containedData), 0, 1, 0,
+                        containedData.stack != null && containedData.stack.Length >= 1 ? containedData.stack[0] : 1,
+                        containedData.stack != null && containedData.stack.Length >= 2 ? containedData.stack[1] : 1, "");
+                }
+                returnSql += containedObjectBuilder.ToString() + "\n";
+            }
+
+            if (IsCheckboxChecked("contained in") && m_itemContainedItemDatas != null
+                && m_itemContainedItemDatas.Length > 0)
+            {
+                SqlBuilder containedItemBuilder = new SqlBuilder("item_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
+                containedItemBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
+                foreach (ItemLootTemplateParsing containedData in m_itemContainedItemDatas)
+                    containedItemBuilder.AppendFieldsValue(containedData.id, m_data.id, 0,
+                        ExtraLootPercent(containedData), 0, 1, 0,
+                        containedData.stack != null && containedData.stack.Length >= 1 ? containedData.stack[0] : 1,
+                        containedData.stack != null && containedData.stack.Length >= 2 ? containedData.stack[1] : 1, "");
+                returnSql += containedItemBuilder.ToString() + "\n";
+            }
+
             // Checked options with no list on the page explain themselves in
             // the .sql instead of leaving an empty file (quest/crafted items
             // such as Shadowmourne are not dropped, sold or containers).
@@ -355,7 +467,42 @@ namespace WowHeadParser.Entities
             if (IsCheckboxChecked("sold by") && (m_itemSoldByDatas == null || m_itemSoldByDatas.Length == 0))
                 returnSql += "-- Sold by: no vendor sells item " + m_data.id + " on the Wowhead page.\n";
 
+            if (IsCheckboxChecked("disenchanting") && (m_itemDisenchantDatas == null || m_itemDisenchantDatas.Length == 0))
+                returnSql += "-- Disenchanting: no disenchanting list on the Wowhead page for item " + m_data.id + ".\n";
+
+            if (IsCheckboxChecked("prospecting") && (m_itemProspectingDatas == null || m_itemProspectingDatas.Length == 0))
+                returnSql += "-- Prospecting: item " + m_data.id + " is not an ore with a prospecting list on the Wowhead page.\n";
+
+            if (IsCheckboxChecked("milling") && (m_itemMillingDatas == null || m_itemMillingDatas.Length == 0))
+                returnSql += "-- Milling: item " + m_data.id + " is not an herb with a milling list on the Wowhead page.\n";
+
+            if (IsCheckboxChecked("contained in")
+                && (m_itemContainedObjectDatas == null || m_itemContainedObjectDatas.Length == 0)
+                && (m_itemContainedItemDatas == null || m_itemContainedItemDatas.Length == 0))
+                returnSql += "-- Contained in: no chest/container list on the Wowhead page for item " + m_data.id + ".\n";
+
             return returnSql;
+        }
+
+        private String ExtraLootPercent(ItemLootTemplateParsing data)
+        {
+            if (data.outof > 0)
+                return Tools.NormalizeFloat((float)data.count / (float)data.outof * 100);
+            // No denominator on the row: the list itself is the
+            // yield table, so treat the row as always present
+            // instead of writing Chance 0.
+            return "100";
+        }
+
+        private String BuildExtraLootSql(String table, int entry, ItemLootTemplateParsing[] datas)
+        {
+            SqlBuilder builder = new SqlBuilder(table, "Entry", SqlQueryType.DeleteInsertByPair);
+            builder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
+            foreach (ItemLootTemplateParsing data in datas)
+                builder.AppendFieldsValue(entry, data.id, 0, ExtraLootPercent(data), 0, 1, 0,
+                    data.stack != null && data.stack.Length >= 1 ? data.stack[0] : 1,
+                    data.stack != null && data.stack.Length >= 2 ? data.stack[1] : 1, "");
+            return builder.ToString() + "\n";
         }
 
         protected int m_lootMaxCount;
@@ -366,6 +513,11 @@ namespace WowHeadParser.Entities
         protected ItemLootTemplateParsing[] m_itemLootTemplateDatas;
         protected ItemDroppedByTemplateParsing[] m_itemDroppedByDatas;
         protected ItemSoldByTemplateParsing[] m_itemSoldByDatas;
+        protected ItemLootTemplateParsing[] m_itemDisenchantDatas;
+        protected ItemLootTemplateParsing[] m_itemProspectingDatas;
+        protected ItemLootTemplateParsing[] m_itemMillingDatas;
+        protected ItemLootTemplateParsing[] m_itemContainedObjectDatas;
+        protected ItemLootTemplateParsing[] m_itemContainedItemDatas;
 
         protected SqlBuilder m_spellLootTemplateBuilder;
         protected SqlBuilder m_itemLootTemplateBuilder;

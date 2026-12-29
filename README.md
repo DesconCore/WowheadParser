@@ -1,4 +1,4 @@
-# WowheadParser for AzerothCore (WotLK 3.3.5)
+﻿# WowheadParser for AzerothCore (WotLK 3.3.5)
 
 [![Build WowheadParser](https://github.com/DesconCore/WowheadParser/actions/workflows/build-wowheadparser.yml/badge.svg)](https://github.com/DesconCore/WowheadParser/actions/workflows/build-wowheadparser.yml)
 
@@ -18,9 +18,12 @@ equivalents (`trainer_spell`, `item_template_locale`, loot
 ## Current Support
 
 - [x] Creature (template + model, locale, faction, money, loot,
-      pickpocketing, skinning, vendor, trainer, quest starter/ender)
-- [x] Gameobject (template, locale, loot, herbalism, mining)
-- [x] Item (template, locale, creates, loot, dropped by, sold by)
+      pickpocketing, skinning, vendor, trainer, quest starter/ender,
+      abilities)
+- [x] Gameobject (template, locale, loot, herbalism, mining,
+      quest starter/ender)
+- [x] Item (template, locale, creates, loot, dropped by, sold by,
+      contained in, disenchanting, prospecting, milling)
 - [x] Quest (template, starter/ender incl. gameobjects, serie, class, team)
 - [x] Zone (fishing loot; zone mode lists creatures/objects/quests)
 

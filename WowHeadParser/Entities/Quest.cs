@@ -367,6 +367,10 @@ namespace WowHeadParser.Entities
                     fields.Add("LogTitle"); values.Add(m_data.name);
                     if (m_data.level > 0) { fields.Add("QuestLevel"); values.Add(m_data.level.ToString()); }
                     if (m_data.reqlevel > 0) { fields.Add("MinLevel"); values.Add(m_data.reqlevel.ToString()); }
+                    // money/type come with the entity data but were
+                    // never written (negative money = required).
+                    if (m_data.money != 0) { fields.Add("RewardMoney"); values.Add(m_data.money.ToString()); }
+                    if (m_data.type > 0) { fields.Add("QuestType"); values.Add(m_data.type.ToString()); }
                     SqlBuilder templateBuilder = new SqlBuilder("quest_template", "ID", SqlQueryType.InsertOrUpdate);
                     templateBuilder.SetFieldsNames(fields.ToArray());
                     templateBuilder.AppendFieldsValue(m_data.id, values.ToArray());

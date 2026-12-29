@@ -34,6 +34,11 @@ namespace WowHeadParser.Entities
             public int classs;
         }
 
+        public class GameObjectQuestParsing
+        {
+            public int id;
+        }
+
         public class GameObjectLootCurrencyParsing : GameObjectLootParsing
         {
             public int category;
@@ -178,6 +183,32 @@ namespace WowHeadParser.Entities
                 }
                 else
                     m_miningSource = "";
+            }
+
+            if (IsCheckboxChecked("quest starter"))
+            {
+                String questStarterJson = Tools.ExtractListviewData(gameobjectHtml, "starts")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "starts-quests")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "started-by");
+                if (questStarterJson != null)
+                {
+                    m_gameobjectQuestStarterDatas =
+                        JsonConvert.DeserializeObject<GameObjectQuestParsing[]>(questStarterJson);
+                    optionSelected = true;
+                }
+            }
+
+            if (IsCheckboxChecked("quest ender"))
+            {
+                String questEnderJson = Tools.ExtractListviewData(gameobjectHtml, "ends")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "ends-quests")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "ended-by");
+                if (questEnderJson != null)
+                {
+                    m_gameobjectQuestEnderDatas =
+                        JsonConvert.DeserializeObject<GameObjectQuestParsing[]>(questEnderJson);
+                    optionSelected = true;
+                }
             }
 
             if (optionSelected || entityFound)
@@ -400,6 +431,31 @@ namespace WowHeadParser.Entities
                 returnSql += m_gameobjectMiningBuilder.ToString() + "\n";
             }
 
+            if (IsCheckboxChecked("quest starter") && m_gameobjectQuestStarterDatas != null
+                && m_gameobjectQuestStarterDatas.Length > 0)
+            {
+                SqlBuilder questStarterBuilder = new SqlBuilder("gameobject_queststarter", "id", SqlQueryType.DeleteInsertByPair);
+                questStarterBuilder.SetFieldsNames("quest");
+                foreach (GameObjectQuestParsing questData in m_gameobjectQuestStarterDatas)
+                    questStarterBuilder.AppendFieldsValue(m_data.id, questData.id);
+                returnSql += questStarterBuilder.ToString() + "\n";
+            }
+
+            if (IsCheckboxChecked("quest ender") && m_gameobjectQuestEnderDatas != null
+                && m_gameobjectQuestEnderDatas.Length > 0)
+            {
+                SqlBuilder questEnderBuilder = new SqlBuilder("gameobject_questender", "id", SqlQueryType.DeleteInsertByPair);
+                questEnderBuilder.SetFieldsNames("quest");
+                foreach (GameObjectQuestParsing questData in m_gameobjectQuestEnderDatas)
+                    questEnderBuilder.AppendFieldsValue(m_data.id, questData.id);
+                returnSql += questEnderBuilder.ToString() + "\n";
+            }
+
+            if (IsCheckboxChecked("quest starter") && (m_gameobjectQuestStarterDatas == null || m_gameobjectQuestStarterDatas.Length == 0))
+                returnSql += "-- Quest starter: object " + m_data.id + " starts no quest on the Wowhead page.\n";
+            if (IsCheckboxChecked("quest ender") && (m_gameobjectQuestEnderDatas == null || m_gameobjectQuestEnderDatas.Length == 0))
+                returnSql += "-- Quest ender: object " + m_data.id + " ends no quest on the Wowhead page.\n";
+
             // Empty option: say why. With the tooltip fallback
             // there are no listviews at all, so the fix is the
             // saved full page, not another option.
@@ -434,6 +490,8 @@ namespace WowHeadParser.Entities
         protected GameObjectLootParsing[] m_gameobjectLootDatas;
         protected GameObjectLootParsing[] m_gameobjectHerbalismDatas;
         protected GameObjectLootParsing[] m_gameobjectMiningDatas;
+        protected GameObjectQuestParsing[] m_gameobjectQuestStarterDatas;
+        protected GameObjectQuestParsing[] m_gameobjectQuestEnderDatas;
 
         protected SqlBuilder m_gameobjectLootBuilder;
         protected SqlBuilder m_gameobjectHerbalismBuilder;
