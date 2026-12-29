@@ -3,7 +3,9 @@
  */
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
+using System.Reflection;
 using System.Windows.Forms;
 using WowHeadParser.Entities;
 
@@ -29,6 +31,22 @@ namespace WowHeadParser
         public MainWindow()
         {
             InitializeComponent();
+
+            // Wowhead icon in the window title bar / taskbar (the exe icon
+            // itself comes from ApplicationIcon in the project file).
+            try
+            {
+                using (Stream iconStream = Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("WowHeadParser.wowhead.ico"))
+                {
+                    if (iconStream != null)
+                        this.Icon = new Icon(iconStream);
+                }
+            }
+            catch
+            {
+                // Keep the default icon if the embedded one cannot load.
+            }
 
             comboBoxChoice.Items.Add("Single");
             comboBoxChoice.Items.Add("Range");
