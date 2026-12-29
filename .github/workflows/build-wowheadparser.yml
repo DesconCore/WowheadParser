@@ -47,14 +47,20 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          # Tags too, so the build can stamp the newest version
+          # tag into the program (StampVersion.ps1), exactly
+          # like a local Visual Studio build does.
+          fetch-tags: true
 
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      # Stamp the release version into the program so its update
-      # check compares against the right current version. A tag
-      # must be exactly v<major>.<minor>.<patch> (e.g. v1.0.0);
-      # artifact-only runs keep the version from AssemblyInfo.cs.
+      # The release version is stamped into the program at build
+      # time (StampVersion.ps1, called from the project), so its
+      # update check compares against the right current version.
+      # A tag must be exactly v<major>.<minor>.<patch> (e.g.
+      # v1.0.0); artifact-only runs stamp the newest Git version
+      # tag, like a local build.
       - name: Stamp version from tag
         shell: pwsh
         env:
@@ -68,27 +74,33 @@ jobs:
             $tag = $env:INPUT_TAG.Trim()
           }
           if (-not $tag) {
-            Write-Host "No tag: keeping the version from AssemblyInfo.cs."
+            Write-Host "No tag: stamping the newest Git version tag."
             exit 0
           }
           if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
             throw "Invalid tag '$tag'. Use only the version, e.g. v1.0.0."
           }
           $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
-          $path = "WowHeadParser\Properties\AssemblyInfo.cs"
-          $text = Get-Content -LiteralPath $path -Raw
-          $text = $text -replace 'AssemblyVersion\("[^"]*"\)', "AssemblyVersion(`"$version.0`")"
-          $text = $text -replace 'AssemblyFileVersion\("[^"]*"\)', "AssemblyFileVersion(`"$version.0`")"
-          $text = $text -replace 'AssemblyInformationalVersion\("[^"]*"\)', "AssemblyInformationalVersion(`"$version`")"
-          Set-Content -LiteralPath $path -Value $text -Encoding UTF8 -NoNewline
-          Write-Host "Stamped version $version from tag $tag."
+          "WOWHEADPARSER_VERSION=$version" >> $env:GITHUB_ENV
+          Write-Host "Stamping version $version from tag $tag."
 
       # Old-style .NET Framework 4.7.2 WinForms project. No NuGet
       # restore is needed: Newtonsoft.Json.dll is referenced
       # directly from the project folder.
       - name: Build WowheadParser (Release)
-        shell: cmd
-        run: msbuild WowHeadParser\WowHeadParser.csproj /p:Configuration=Release /p:Platform=AnyCPU /m /nologo /verbosity:minimal
+        shell: pwsh
+        run: |
+          $msbuildArgs = @(
+            "WowHeadParser\WowHeadParser.csproj",
+            "/p:Configuration=Release",
+            "/p:Platform=AnyCPU",
+            "/m", "/nologo", "/verbosity:minimal"
+          )
+          if ($env:WOWHEADPARSER_VERSION) {
+            $msbuildArgs += "/p:WowheadParserVersion=$env:WOWHEADPARSER_VERSION"
+          }
+          & msbuild @msbuildArgs
+          exit $LASTEXITCODE
 
       - name: Verify the executable
         shell: pwsh
@@ -99,6 +111,13 @@ jobs:
           }
           $exe = Get-Item -LiteralPath $exePath
           if ($exe.Length -eq 0) { throw "WowHeadParser.exe is empty (0 bytes)." }
+          if ($env:WOWHEADPARSER_VERSION) {
+            $fileVersion = $exe.VersionInfo.FileVersion
+            if ($fileVersion -ne "$env:WOWHEADPARSER_VERSION.0") {
+              throw "WowheadParser.exe version is $fileVersion, expected $env:WOWHEADPARSER_VERSION.0."
+            }
+            Write-Host "WowheadParser.exe version: $fileVersion"
+          }
           Write-Host ("WowHeadParser.exe: {0:N0} bytes" -f $exe.Length)
           Write-Host "SHA256: $((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash)"
           Write-Host "bin\Release contents:"
