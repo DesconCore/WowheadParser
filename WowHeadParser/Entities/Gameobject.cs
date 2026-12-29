@@ -87,6 +87,12 @@ namespace WowHeadParser.Entities
             if (String.IsNullOrWhiteSpace(gameobjectHtml) || Tools.IsFetchBlocked(gameobjectHtml) || Tools.IsNotFoundPage(gameobjectHtml))
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
+            // Tooltip/XML fallback has name only, no listviews:
+            // remember it so empty loot options can say so (and
+            // point at pages\object-<id>.html) instead of claiming
+            // the object has no loot list.
+            m_fromFallbackFormat = Tools.IsFallbackFormatPage(gameobjectHtml);
+
             bool entityFound = Tools.HasEntityLink(gameobjectHtml, "object", m_data.id);
             String gameobjectDataJSon = Tools.ExtractEntityData(gameobjectHtml, "g_objects", m_data.id);
             if (gameobjectDataJSon != null)
@@ -103,37 +109,75 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("loot"))
             {
+                // The loot listview id depends on the object kind:
+                // chests use "contains", mineral veins (Mithril
+                // Deposit 2040) use "mining" and herbs use
+                // "herbalism". Loot must accept all three, or a
+                // vein parsed with only "loot" marked comes back
+                // with "no contains list found" and no SQL.
                 String gameobjectLootItemJSon = Tools.ExtractListviewData(gameobjectHtml, "contains");
-                String gameobjectLootCurrencyJSon = Tools.ExtractListviewData(gameobjectHtml, "contains-currency");
+                m_lootSource = "contains";
+                if (gameobjectLootItemJSon == null)
+                {
+                    gameobjectLootItemJSon = Tools.ExtractListviewData(gameobjectHtml, "mining");
+                    m_lootSource = "mining";
+                }
+                if (gameobjectLootItemJSon == null)
+                {
+                    gameobjectLootItemJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism");
+                    m_lootSource = "herbalism";
+                }
+                String gameobjectLootCurrencyJSon = m_lootSource == "contains"
+                    ? Tools.ExtractListviewData(gameobjectHtml, "contains-currency")
+                    : null;
                 if (gameobjectLootItemJSon != null || gameobjectLootCurrencyJSon != null)
                 {
                     GameObjectLootItemParsing[] gameobjectLootItemDatas = gameobjectLootItemJSon != null ? JsonConvert.DeserializeObject<GameObjectLootItemParsing[]>(gameobjectLootItemJSon) : new GameObjectLootItemParsing[0];
                     GameObjectLootCurrencyParsing[] gameobjectLootCurrencyDatas = gameobjectLootCurrencyJSon != null ? JsonConvert.DeserializeObject<GameObjectLootCurrencyParsing[]>(gameobjectLootCurrencyJSon) : new GameObjectLootCurrencyParsing[0];
-                    SetGameobjectLootData(gameobjectLootItemDatas, gameobjectLootCurrencyDatas);
+                    SetGameobjectLootData(gameobjectLootItemDatas, gameobjectLootCurrencyDatas,
+                        Tools.ExtractListviewTotalCount(gameobjectHtml, m_lootSource));
                     optionSelected = true;
                 }
+                else
+                    m_lootSource = "";
             }
 
             if (IsCheckboxChecked("herbalism"))
-            {       
-                String gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism") ?? Tools.ExtractListviewData(gameobjectHtml, "contains");
+            {
+                String gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism");
+                m_herbalismSource = "herbalism";
+                if (gameobjectHerbalismJSon == null)
+                {
+                    gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "contains");
+                    m_herbalismSource = "contains";
+                }
                 if (gameobjectHerbalismJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectHerbalismDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectHerbalismJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism") > 0 ? Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism") : Tools.ExtractListviewTotalCount(gameobjectHtml, "contains"), true);
+                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, m_herbalismSource), true);
                     optionSelected = true;
                 }
+                else
+                    m_herbalismSource = "";
             }
 
             if (IsCheckboxChecked("mining"))
             {
-                String gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "mining") ?? Tools.ExtractListviewData(gameobjectHtml, "contains");
+                String gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "mining");
+                m_miningSource = "mining";
+                if (gameobjectMiningJSon == null)
+                {
+                    gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "contains");
+                    m_miningSource = "contains";
+                }
                 if (gameobjectMiningJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectMiningDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectMiningJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "mining") > 0 ? Tools.ExtractListviewTotalCount(gameobjectHtml, "mining") : Tools.ExtractListviewTotalCount(gameobjectHtml, "contains"), false);
+                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, m_miningSource), false);
                     optionSelected = true;
                 }
+                else
+                    m_miningSource = "";
             }
 
             if (optionSelected || entityFound)
@@ -141,7 +185,7 @@ namespace WowHeadParser.Entities
             return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
         }
 
-        public void SetGameobjectLootData(GameObjectLootItemParsing[] gameobjectLootItemDatas, GameObjectLootCurrencyParsing[] gameobjectLootCurrencyDatas)
+        public void SetGameobjectLootData(GameObjectLootItemParsing[] gameobjectLootItemDatas, GameObjectLootCurrencyParsing[] gameobjectLootCurrencyDatas, int totalCount = 0)
         {
             GameObjectLootParsing[] gameobjectLootDatas = new GameObjectLootParsing[gameobjectLootItemDatas.Length + gameobjectLootCurrencyDatas.Length];
             Array.Copy(gameobjectLootItemDatas, gameobjectLootDatas, gameobjectLootItemDatas.Length);
@@ -158,6 +202,13 @@ namespace WowHeadParser.Entities
                 if (gameobjectLootDatas[i].outof > 0)
                 {
                     percent = (float)gameobjectLootDatas[i].count * 100 / (float)gameobjectLootDatas[i].outof;
+                }
+                else if (totalCount > 0 && totalCount >= gameobjectLootDatas[i].count)
+                {
+                    // Mining/herbalism rows can carry count only;
+                    // the listview _totalCount is how many times
+                    // the vein/herb was gathered (the denominator).
+                    percent = (float)gameobjectLootDatas[i].count * 100 / (float)totalCount;
                 }
                 else foreach (String mode in modes)
                 {
@@ -193,7 +244,8 @@ namespace WowHeadParser.Entities
         {
             for (uint i = 0; i < gameobjectHerbalismOrMiningDatas.Length; ++i)
             {
-                int outof = gameobjectHerbalismOrMiningDatas[i].outof > 0 ? gameobjectHerbalismOrMiningDatas[i].outof : totalCount;
+                int outof = gameobjectHerbalismOrMiningDatas[i].outof > 0 ? gameobjectHerbalismOrMiningDatas[i].outof
+                    : (totalCount >= gameobjectHerbalismOrMiningDatas[i].count ? totalCount : 0);
                 float percent = outof > 0 ? (float)gameobjectHerbalismOrMiningDatas[i].count * 100 / (float)outof : 0;
 
                 gameobjectHerbalismOrMiningDatas[i].percent = Tools.NormalizeFloat(percent);
@@ -247,8 +299,16 @@ namespace WowHeadParser.Entities
                 }
             }
 
-            if (IsCheckboxChecked("loot") && m_gameobjectLootDatas != null)
+            // Loot/mining/herbalism can all resolve to the same
+            // listview (a vein has only "mining"); generate that
+            // list once instead of repeating the same SQL block
+            // for every marked option.
+            List<String> generatedSources = new List<String>();
+
+            if (IsCheckboxChecked("loot") && m_gameobjectLootDatas != null
+                && m_gameobjectLootDatas.Length > 0)
             {
+                generatedSources.Add(m_lootSource);
                 m_gameobjectLootBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectLootBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
@@ -286,8 +346,14 @@ namespace WowHeadParser.Entities
                 returnSql += m_gameobjectLootBuilder.ToString() + "\n";
             }
 
-            if (IsCheckboxChecked("herbalism") && m_gameobjectHerbalismDatas != null)
+            if (IsCheckboxChecked("herbalism") && m_gameobjectHerbalismDatas != null
+                && m_gameobjectHerbalismDatas.Length > 0
+                && generatedSources.Contains(m_herbalismSource))
+                returnSql += "-- Herbalism: same \"" + m_herbalismSource + "\" list as loot above, not repeated.\n";
+            else if (IsCheckboxChecked("herbalism") && m_gameobjectHerbalismDatas != null
+                && m_gameobjectHerbalismDatas.Length > 0)
             {
+                generatedSources.Add(m_herbalismSource);
                 m_gameobjectHerbalismBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectHerbalismBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
@@ -307,8 +373,14 @@ namespace WowHeadParser.Entities
                 returnSql += m_gameobjectHerbalismBuilder.ToString() + "\n";
             }
 
-            if (IsCheckboxChecked("mining") && m_gameobjectMiningDatas != null)
+            if (IsCheckboxChecked("mining") && m_gameobjectMiningDatas != null
+                && m_gameobjectMiningDatas.Length > 0
+                && generatedSources.Contains(m_miningSource))
+                returnSql += "-- Mining: same \"" + m_miningSource + "\" list as above, not repeated.\n";
+            else if (IsCheckboxChecked("mining") && m_gameobjectMiningDatas != null
+                && m_gameobjectMiningDatas.Length > 0)
             {
+                generatedSources.Add(m_miningSource);
                 m_gameobjectMiningBuilder = new SqlBuilder("gameobject_loot_template", "Entry", SqlQueryType.DeleteInsertByPair);
                 m_gameobjectMiningBuilder.SetFieldsNames("Item", "Reference", "Chance", "QuestRequired", "LootMode", "GroupId", "MinCount", "MaxCount", "Comment");
 
@@ -328,17 +400,37 @@ namespace WowHeadParser.Entities
                 returnSql += m_gameobjectMiningBuilder.ToString() + "\n";
             }
 
+            // Empty option: say why. With the tooltip fallback
+            // there are no listviews at all, so the fix is the
+            // saved full page, not another option.
+            String fallbackNote = m_fromFallbackFormat
+                ? " skipped: Wowhead full page could not be read, only the tooltip format (no loot list)."
+                    + (String.IsNullOrEmpty(Tools.LastFullPageDiagnostic)
+                        ? ""
+                        : " Headless browser: " + Tools.LastFullPageDiagnostic + ".")
+                    + " Open the page in your browser, save it as pages\\object-" + m_data.id + ".html next to the exe, then parse again.\n"
+                : null;
             if (IsCheckboxChecked("loot") && (m_gameobjectLootDatas == null || m_gameobjectLootDatas.Length == 0))
-                returnSql += "-- Loot: no contains list found on the Wowhead page for object " + m_data.id + ".\n";
+                returnSql += fallbackNote != null
+                    ? "-- Loot" + fallbackNote
+                    : "-- Loot: no contains/mining/herbalism list found on the Wowhead page for object " + m_data.id + ".\n";
             if (IsCheckboxChecked("herbalism") && (m_gameobjectHerbalismDatas == null || m_gameobjectHerbalismDatas.Length == 0))
-                returnSql += "-- Herbalism: no herbalism/contains list found on the Wowhead page for object " + m_data.id + ".\n";
+                returnSql += fallbackNote != null
+                    ? "-- Herbalism" + fallbackNote
+                    : "-- Herbalism: no herbalism/contains list found on the Wowhead page for object " + m_data.id + ".\n";
             if (IsCheckboxChecked("mining") && (m_gameobjectMiningDatas == null || m_gameobjectMiningDatas.Length == 0))
-                returnSql += "-- Mining: no mining/contains list found on the Wowhead page for object " + m_data.id + ".\n";
+                returnSql += fallbackNote != null
+                    ? "-- Mining" + fallbackNote
+                    : "-- Mining: no mining/contains list found on the Wowhead page for object " + m_data.id + ".\n";
 
             return returnSql;
         }
 
         private GameObjectParsing m_data;
+        private bool m_fromFallbackFormat;
+        private String m_lootSource = "";
+        private String m_herbalismSource = "";
+        private String m_miningSource = "";
         protected GameObjectLootParsing[] m_gameobjectLootDatas;
         protected GameObjectLootParsing[] m_gameobjectHerbalismDatas;
         protected GameObjectLootParsing[] m_gameobjectMiningDatas;
