@@ -1734,11 +1734,49 @@ namespace WowHeadParser
         {
             if (String.IsNullOrEmpty(fileName) || String.IsNullOrEmpty(text))
                 return;
+            String normalized = RemoveBlankLines(text);
+            if (normalized.Length == 0)
+                return;
             lock (SqlFileLock)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(fileName));
-                File.AppendAllText(fileName, text);
+                File.AppendAllText(fileName, normalized);
             }
+        }
+
+        // Every writer wraps its block in extra newlines (Range/Zone add
+        // "\r\n" around the entity SQL, each builder ends with a newline and
+        // the entities add one more), so the .sql file came out full of
+        // blank lines. All writes go through AppendSql, so normalize here:
+        // drop blank lines and use CRLF everywhere. A blank line inside a
+        // quoted string value is kept, and comment lines never affect the
+        // quote tracking (their apostrophes are not string delimiters).
+        private static String RemoveBlankLines(String text)
+        {
+            String[] lines = text.Replace("\r\n", "\n").Replace("\r", "\n").Split('\n');
+            StringBuilder result = new StringBuilder();
+            Boolean inQuote = false;
+            foreach (String line in lines)
+            {
+                if (!inQuote && line.Trim().Length == 0)
+                    continue;
+                result.Append(line).Append("\r\n");
+                if (!line.TrimStart().StartsWith("--"))
+                {
+                    for (int i = 0; i < line.Length; i++)
+                    {
+                        if (line[i] != '\'')
+                            continue;
+                        if (inQuote && i + 1 < line.Length && line[i + 1] == '\'')
+                        {
+                            i++; // escaped quote inside the string
+                            continue;
+                        }
+                        inQuote = !inQuote;
+                    }
+                }
+            }
+            return result.ToString();
         }
 
         public static List<String> ExtractListJsonFromWithPattern(String input, String pattern)
