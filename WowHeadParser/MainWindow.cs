@@ -31,6 +31,7 @@ namespace WowHeadParser
         public MainWindow()
         {
             InitializeComponent();
+            ApplyWowheadTheme();
 
             // Wowhead icon in the window title bar / taskbar (the exe icon
             // itself comes from ApplicationIcon in the project file).
@@ -76,6 +77,105 @@ namespace WowHeadParser
 
             ids = new List<String>();
             currentId = 0;
+        }
+
+
+        // Wowhead-style dark background/theme for the whole window:
+        // near-black background, dark panels, light text, gold accents
+        // and the Wowhead red on the parse button / top strip.
+        private void ApplyWowheadTheme()
+        {
+            DoubleBuffered = true;
+            BackColor = Color.FromArgb(24, 24, 24);
+            ForeColor = Color.FromArgb(221, 221, 221);
+
+            ApplyWowheadThemeToControls(Controls, BackColor);
+
+            parseBtn.BackColor = Color.FromArgb(163, 26, 25);
+            parseBtn.ForeColor = Color.White;
+            parseBtn.FlatStyle = FlatStyle.Flat;
+            parseBtn.FlatAppearance.BorderColor = Color.FromArgb(255, 209, 0);
+            parseBtn.FlatAppearance.BorderSize = 1;
+            parseBtn.Font = new Font(parseBtn.Font, FontStyle.Bold);
+            parseBtn.Cursor = Cursors.Hand;
+
+            ProgressBarValue.ForeColor = Color.FromArgb(255, 209, 0);
+            timeLeftLabel.ForeColor = Color.FromArgb(255, 209, 0);
+        }
+
+        private void ApplyWowheadThemeToControls(Control.ControlCollection controls, Color parentBackColor)
+        {
+            foreach (Control control in controls)
+            {
+                if (control is GroupBox)
+                {
+                    control.BackColor = Color.FromArgb(36, 36, 36);
+                    control.ForeColor = Color.FromArgb(255, 209, 0);
+                }
+                else if (control is CheckedListBox || control is ListBox)
+                {
+                    control.BackColor = Color.FromArgb(28, 28, 28);
+                    control.ForeColor = Color.FromArgb(221, 221, 221);
+                    ((ListBox)control).BorderStyle = BorderStyle.FixedSingle;
+                }
+                else if (control is ComboBox)
+                {
+                    ComboBox combo = (ComboBox)control;
+                    combo.BackColor = Color.FromArgb(43, 43, 43);
+                    combo.ForeColor = Color.FromArgb(255, 255, 255);
+                    combo.FlatStyle = FlatStyle.Flat;
+                }
+                else if (control is TextBox)
+                {
+                    TextBox textBox = (TextBox)control;
+                    textBox.BackColor = Color.FromArgb(28, 28, 28);
+                    textBox.ForeColor = Color.FromArgb(255, 255, 255);
+                    textBox.BorderStyle = BorderStyle.FixedSingle;
+                }
+                else if (control is Button)
+                {
+                    Button button = (Button)control;
+                    button.BackColor = Color.FromArgb(43, 43, 43);
+                    button.ForeColor = Color.FromArgb(255, 255, 255);
+                    button.FlatStyle = FlatStyle.Flat;
+                    button.FlatAppearance.BorderColor = Color.FromArgb(85, 85, 85);
+                }
+                else if (control is Label)
+                {
+                    control.BackColor = parentBackColor;
+                    control.ForeColor = Color.FromArgb(221, 221, 221);
+                }
+                else if (control is ProgressBar)
+                {
+                    control.BackColor = Color.FromArgb(28, 28, 28);
+                    control.ForeColor = Color.FromArgb(255, 209, 0);
+                }
+                else
+                {
+                    control.BackColor = Color.FromArgb(24, 24, 24);
+                    control.ForeColor = Color.FromArgb(221, 221, 221);
+                }
+
+                if (control.HasChildren)
+                    ApplyWowheadThemeToControls(control.Controls, control.BackColor);
+            }
+        }
+
+        // Dark vertical gradient with the Wowhead red strip on top.
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            using (System.Drawing.Drawing2D.LinearGradientBrush brush =
+                new System.Drawing.Drawing2D.LinearGradientBrush(
+                    ClientRectangle,
+                    Color.FromArgb(38, 38, 38),
+                    Color.FromArgb(16, 16, 16),
+                    System.Drawing.Drawing2D.LinearGradientMode.Vertical))
+            {
+                e.Graphics.FillRectangle(brush, ClientRectangle);
+            }
+
+            using (SolidBrush strip = new SolidBrush(Color.FromArgb(163, 26, 25)))
+                e.Graphics.FillRectangle(strip, 0, 0, ClientRectangle.Width, 3);
         }
 
         private void MainWindow_Load(object sender, EventArgs e)
