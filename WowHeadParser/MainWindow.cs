@@ -96,7 +96,7 @@ namespace WowHeadParser
             leftListView.KeyDown += OptionsListKeyDown;
             rightListView.KeyDown += OptionsListKeyDown;
             CheckParsable();
-            this.Text = "Wowhead Parser v" + UpdateChecker.CurrentVersion;
+            this.Text = "WowheadParser v" + UpdateChecker.CurrentVersion;
         }
 
         private void MainWindow_Load(object sender, EventArgs e)
