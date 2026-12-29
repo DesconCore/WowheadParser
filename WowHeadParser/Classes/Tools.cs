@@ -13,6 +13,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Newtonsoft.Json.Linq;
+using Microsoft.Win32;
 
 namespace WowHeadParser
 {
@@ -587,39 +588,146 @@ namespace WowHeadParser
             catch (Exception) { }
         }
 
-        // Browsers that can run the anti-bot JavaScript for us:
-        // Edge ships with Windows, Chrome/Brave are tried too
-        // when installed. Returns full paths that exist.
+        // Browsers that can run the anti-bot JavaScript for us.
+        // The fixed install folders alone were not enough (a PC
+        // with Brave reported "no browser found"), so this also
+        // asks Windows itself: the App Paths registry keys every
+        // browser installer writes, the default-browser ProgId
+        // command, the PATH, and an optional browser.txt next to
+        // the exe with a full path on its first line.
+        private static void AddBrowser(List<String> found, String path)
+        {
+            if (String.IsNullOrEmpty(path))
+                return;
+            path = path.Trim().Trim('"');
+            // Expand %ProgramFiles% style values from the registry.
+            path = Environment.ExpandEnvironmentVariables(path);
+            if (File.Exists(path) && !found.Contains(path))
+                found.Add(path);
+        }
+
+        private static String ExeFromCommand(String command)
+        {
+            if (String.IsNullOrEmpty(command))
+                return null;
+            command = command.Trim();
+            if (command.StartsWith("\""))
+            {
+                int end = command.IndexOf('"', 1);
+                return end > 1 ? command.Substring(1, end - 1) : null;
+            }
+            int space = command.IndexOf(' ');
+            return space > 0 ? command.Substring(0, space) : command;
+        }
+
         private static List<String> FindBrowserExecutables()
         {
             List<String> found = new List<String>();
+
+            // 1. Manual override: browser.txt next to the exe.
+            try
+            {
+                String overrideFile = Path.Combine(
+                    AppDomain.CurrentDomain.BaseDirectory, "browser.txt");
+                if (File.Exists(overrideFile))
+                    foreach (String line in File.ReadAllLines(overrideFile))
+                        AddBrowser(found, line);
+            }
+            catch (Exception) { }
+
+            // 2. App Paths registry (HKCU then HKLM): where every
+            //    browser installer registers its exe, wherever
+            //    it was actually installed (any drive/folder).
+            String[] exeNames =
+            {
+                "msedge.exe", "chrome.exe", "brave.exe",
+                "vivaldi.exe", "opera.exe", "chromium.exe",
+            };
+            foreach (String exe in exeNames)
+            {
+                foreach (RegistryKey hive in
+                    new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine })
+                {
+                    try
+                    {
+                        using (RegistryKey key = hive.OpenSubKey(
+                            @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exe))
+                        {
+                            if (key != null)
+                                AddBrowser(found, key.GetValue(null) as String);
+                        }
+                    }
+                    catch (Exception) { }
+                }
+            }
+
+            // 3. The user's default browser, whatever it is.
+            try
+            {
+                String progId = null;
+                using (RegistryKey choice = Registry.CurrentUser.OpenSubKey(
+                    @"SOFTWARE\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice"))
+                {
+                    if (choice != null)
+                        progId = choice.GetValue("ProgId") as String;
+                }
+                if (!String.IsNullOrEmpty(progId))
+                {
+                    foreach (RegistryKey hive in
+                        new RegistryKey[] { Registry.CurrentUser, Registry.LocalMachine })
+                    {
+                        try
+                        {
+                            using (RegistryKey cmd = hive.OpenSubKey(
+                                @"SOFTWARE\Classes\" + progId + @"\shell\open\command"))
+                            {
+                                if (cmd != null)
+                                    AddBrowser(found,
+                                        ExeFromCommand(cmd.GetValue(null) as String));
+                            }
+                        }
+                        catch (Exception) { }
+                    }
+                }
+            }
+            catch (Exception) { }
+
+            // 4. Fixed install folders (per-machine and per-user).
             String[][] candidates =
             {
                 new String[] { "Microsoft", "Edge", "Application", "msedge.exe" },
+                new String[] { "Microsoft", "Edge Beta", "Application", "msedge.exe" },
                 new String[] { "Google", "Chrome", "Application", "chrome.exe" },
                 new String[] { "BraveSoftware", "Brave-Browser", "Application", "brave.exe" },
+                new String[] { "BraveSoftware", "Brave-Browser-Beta", "Application", "brave.exe" },
+                new String[] { "Vivaldi", "Application", "vivaldi.exe" },
+                new String[] { "Programs", "Opera", "opera.exe" },
+                new String[] { "Chromium", "Application", "chrome.exe" },
             };
             String[] roots =
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             };
             foreach (String[] parts in candidates)
-            {
                 foreach (String root in roots)
-                {
-                    if (String.IsNullOrEmpty(root))
-                        continue;
-                    String path = Path.Combine(root,
-                        Path.Combine(parts));
-                    if (File.Exists(path) && !found.Contains(path))
-                    {
-                        found.Add(path);
-                        break;
-                    }
-                }
+                    if (!String.IsNullOrEmpty(root))
+                        AddBrowser(found, Path.Combine(root, Path.Combine(parts)));
+
+            // 5. PATH.
+            try
+            {
+                String pathEnv = Environment.GetEnvironmentVariable("PATH");
+                if (!String.IsNullOrEmpty(pathEnv))
+                    foreach (String dir in pathEnv.Split(';'))
+                        foreach (String exe in exeNames)
+                            if (!String.IsNullOrEmpty(dir))
+                                AddBrowser(found, Path.Combine(dir.Trim(), exe));
             }
+            catch (Exception) { }
+
             return found;
         }
 
@@ -725,7 +833,7 @@ namespace WowHeadParser
             if (browsers.Count == 0)
             {
                 LastFullPageDiagnostic =
-                    "no Edge/Chrome/Brave browser found on this PC";
+                    "no Edge/Chrome/Brave browser found on this PC (checked registry App Paths, default browser, install folders and PATH; put the full browser path in browser.txt next to the exe)";
                 return "";
             }
 
