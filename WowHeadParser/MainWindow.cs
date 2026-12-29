@@ -7,6 +7,7 @@ using System.Drawing;
 using System.IO;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using WowHeadParser.Entities;
 
@@ -95,6 +96,7 @@ namespace WowHeadParser
             leftListView.KeyDown += OptionsListKeyDown;
             rightListView.KeyDown += OptionsListKeyDown;
             CheckParsable();
+            this.Text = "Wowhead Parser v" + UpdateChecker.CurrentVersion;
         }
 
         private void MainWindow_Load(object sender, EventArgs e)
@@ -103,6 +105,26 @@ namespace WowHeadParser
             for (int i = 0; i < comboBoxLocale.Items.Count; ++i)
                 if (Properties.Settings.Default.wowheadLocale == (String)comboBoxLocale.Items[i])
                     comboBoxLocale.SelectedIndex = i;
+
+            // Fire and forget: the check runs in the background and
+            // only speaks up when a newer release exists.
+            CheckForUpdateAsync();
+        }
+
+        private async void CheckForUpdateAsync()
+        {
+            UpdateChecker.UpdateInfo update =
+                await UpdateChecker.CheckForUpdateAsync();
+            if (update == null || IsDisposed)
+                return;
+            if (m_isParsing)
+            {
+                // Do not interrupt a parse with a popup; the prompt
+                // is shown when parsing finishes instead.
+                m_pendingUpdate = update;
+                return;
+            }
+            UpdateChecker.ShowUpdatePrompt(update);
         }
 
         private void parseBtn_Click(object sender, EventArgs e)
@@ -234,6 +256,12 @@ namespace WowHeadParser
                 m_currentZone = null;
                 parseBtn.Text = m_parseButtonText;
                 CheckParsable();
+                if (m_pendingUpdate != null)
+                {
+                    UpdateChecker.UpdateInfo update = m_pendingUpdate;
+                    m_pendingUpdate = null;
+                    UpdateChecker.ShowUpdatePrompt(update);
+                }
             }
             else
             {
@@ -561,6 +589,7 @@ namespace WowHeadParser
         private Range m_currentRange;
         private Zone m_currentZone;
         private String m_parseButtonText;
+        private UpdateChecker.UpdateInfo m_pendingUpdate;
         private int currentId;
         private List<String> ids;
         private String m_fileName;

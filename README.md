@@ -48,6 +48,10 @@ Supported WoW version: **3.3.5.12340 (Wrath of the Lich King)**.
   themselves as `--` comments instead of producing an empty file.
 - SQL is saved in the `SQL` folder beside the exe; when parsing
   finishes the program offers to open the file.
+- On startup the program quietly checks the latest GitHub Release
+  of this repository and, when a newer version exists, offers to
+  open the download page. Being offline or having no release yet
+  is silent. The running version is shown in the window title.
 
 ## Notes before importing generated SQL
 

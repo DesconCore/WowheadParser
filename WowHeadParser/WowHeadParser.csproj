@@ -66,6 +66,7 @@
     <Compile Include="SqlBuilder\SqlBuilderException.cs" />
     <Compile Include="SqlBuilder\SqlItem.cs" />
     <Compile Include="Classes\Tools.cs" />
+    <Compile Include="Classes\UpdateChecker.cs" />
     <Compile Include="Classes\Zone.cs" />
     <Compile Include="MainWindow.cs">
       <SubType>Form</SubType>
