@@ -150,7 +150,7 @@ namespace WowHeadParser.Entities
                 {
                     foreach (System.Text.RegularExpressions.Match match in
                         System.Text.RegularExpressions.Regex.Matches(questHtml,
-                            @"(Start|End):\s*(?:\[[^\]]*\]\s*)?<a[^>]+href=\"[^\"]*?/(npc|object)=(\d+)"))
+                            @"(Start|End):\s*(?:\[[^\]]*\]\s*)?<a[^>]+href=""[^""]*?/(npc|object)=(\d+)"))
                     {
                         int relationId = Int32.Parse(match.Groups[3].Value);
                         bool isStart = match.Groups[1].Value == "Start";
