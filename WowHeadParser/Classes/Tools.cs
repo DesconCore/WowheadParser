@@ -851,16 +851,34 @@ namespace WowHeadParser
                     RunHeadlessDumpDom(browser, profileDir,
                         "https://www.wowhead.com/wotlk", out diagnostic);
 
+                    String type;
+                    int id;
+                    bool isEntity = TryParseEntityUrl(url, out type, out id);
                     for (int attempt = 0; attempt < 2; attempt++)
                     {
                         String html = RunHeadlessDumpDom(browser,
                             profileDir, url, out diagnostic);
+                        // A big rendered page is the real page even
+                        // if anti-bot script names are embedded in
+                        // it; IsChallengePage now requires the
+                        // absence of real content. For entity pages
+                        // also require the entity data itself, so a
+                        // wrong/empty page is reported honestly
+                        // instead of being returned and discarded
+                        // silently by the caller.
                         if (!String.IsNullOrEmpty(html)
-                            && !IsChallengePage(html))
+                            && !IsChallengePage(html)
+                            && (!isEntity
+                                || IsUsableEntityPageContent(html, type, id)))
                         {
                             LastFullPageDiagnostic = "";
                             return html;
                         }
+                        if (diagnostic.Length == 0
+                            && !String.IsNullOrEmpty(html))
+                            diagnostic = Path.GetFileName(browser)
+                                + " returned a page (" + html.Length
+                                + " chars) without the entity data";
                         if (diagnostic.Length > 0)
                             diagnostics.Add(diagnostic);
                         // Give the challenge token a moment before
@@ -990,16 +1008,46 @@ namespace WowHeadParser
             return value == "" ? null : value;
         }
 
+        // Real Wowhead content signals. A page carrying any of
+        // these IS the real page, even when anti-bot script
+        // names also appear in it: Wowhead keeps the WAF /
+        // DataDome scripts embedded in every served page, so a
+        // rendered full page (400-800k chars from headless
+        // Chrome/Brave) contains "aws-waf", "datadome" and even
+        // challenge script references alongside the entity
+        // data. The old marker-only check rejected those real
+        // pages as "anti-bot challenge" and loot was skipped.
+        private static bool HasRealPageContent(String html)
+        {
+            String[] signals = {
+                "Gatherer.addData", "g_listviews", "new Listview",
+                "database-detail-page", "listview-mode-default",
+                "WH.Gatherer", "g_npcs", "g_items", "g_objects",
+                "g_quests", "g_spells", "g_zones",
+            };
+            foreach (String signal in signals)
+                if (html.IndexOf(signal, StringComparison.Ordinal) >= 0)
+                    return true;
+            return false;
+        }
+
         public static bool IsChallengePage(String html)
         {
             if (String.IsNullOrWhiteSpace(html))
                 return false;
+            // Real content wins over any marker (see above).
+            if (HasRealPageContent(html))
+                return false;
+            // Only strong interstitial markers count, and only
+            // on a page without real content. Weak names such as
+            // "aws-waf", "awswaf" and "datadome" appear in the
+            // scripts of every normal Wowhead page and must
+            // never mark a page as a challenge by themselves.
             String[] markers = {
                 "gokuProps", "challenge.js", "token.awswaf.com",
-                "aws-waf", "awswaf", "challenge-platform", "cf-chl",
+                "challenge-platform", "cf-chl",
                 "Just a moment", "verify you are human",
-                "Verify you are human", "captcha-delivery",
-                "px-captcha", "datadome",
+                "captcha-delivery", "px-captcha",
             };
             foreach (String marker in markers)
                 if (html.IndexOf(marker, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1019,6 +1067,12 @@ namespace WowHeadParser
         public static bool IsNotFoundPage(String html)
         {
             if (String.IsNullOrWhiteSpace(html))
+                return false;
+            // Same false-positive guard as IsChallengePage: a
+            // rendered real page can embed generic strings such
+            // as "Page Not Found" in its scripts/templates.
+            if (HasRealPageContent(html)
+                && html.IndexOf("database-detail-page-not-found-message", StringComparison.OrdinalIgnoreCase) < 0)
                 return false;
             return html.IndexOf("database-detail-page-not-found-message", StringComparison.OrdinalIgnoreCase) >= 0
                 || html.IndexOf("inputbox-error", StringComparison.OrdinalIgnoreCase) >= 0
