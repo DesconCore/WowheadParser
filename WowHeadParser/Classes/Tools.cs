@@ -3,6 +3,8 @@
  */
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Text;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -391,14 +393,38 @@ namespace WowHeadParser
             if (webClient == null)
                 webClient = InitHttpClient();
 
-            EnsureWowheadSession(webClient, false);
-            String html = FetchWowheadOnce(url, webClient);
             String type;
             int id;
-            if (!TryParseEntityUrl(url, out type, out id))
+            bool isEntity = TryParseEntityUrl(url, out type, out id);
+
+            // A full page saved next to the exe (pages\npc-3.html)
+            // always wins: the browser passes the anti-bot check
+            // that HttpClient cannot, and loot/vendor/quest
+            // listviews only exist on the full page. Pages fetched
+            // successfully below are cached in the same folder, so
+            // a repeat parse never has to fight the WAF again.
+            // Delete the file to force a fresh download.
+            if (isEntity)
+            {
+                String localPage = TryLoadLocalPage(type, id);
+                if (localPage != null)
+                {
+                    LastFetchStatus = 200;
+                    LastFetchWasChallenge = false;
+                    LastFetchError = "";
+                    return localPage;
+                }
+            }
+
+            EnsureWowheadSession(webClient, false);
+            String html = FetchWowheadOnce(url, webClient);
+            if (!isEntity)
                 return html;
             if (IsUsableEntityPage(html, type, id))
+            {
+                SaveLocalPage(type, id, html);
                 return html;
+            }
             if (IsFetchBlocked(html))
             {
                 // 202/403 on the page itself: the WAF token may be
@@ -407,7 +433,10 @@ namespace WowHeadParser
                 EnsureWowheadSession(webClient, true);
                 String retryHtml = FetchWowheadOnce(url, webClient, false);
                 if (IsUsableEntityPage(retryHtml, type, id))
+                {
+                    SaveLocalPage(type, id, retryHtml);
                     return retryHtml;
+                }
                 if (IsFetchBlocked(retryHtml))
                 {
                     html = retryHtml;
@@ -420,7 +449,10 @@ namespace WowHeadParser
                     EnsureWowheadSession(webClient, true);
                     retryHtml = FetchWowheadOnce(url, webClient, false);
                     if (IsUsableEntityPage(retryHtml, type, id))
+                    {
+                        SaveLocalPage(type, id, retryHtml);
                         return retryHtml;
+                    }
                     if (IsFetchBlocked(retryHtml))
                         html = retryHtml;
                 }
@@ -447,7 +479,27 @@ namespace WowHeadParser
                 String dataEnvUrl = url + (url.IndexOf('?') >= 0 ? "&" : "?") + "dataEnv=6";
                 String dataEnvHtml = FetchWowheadOnce(dataEnvUrl, webClient);
                 if (IsUsableEntityPage(dataEnvHtml, type, id))
+                {
+                    SaveLocalPage(type, id, dataEnvHtml);
                     return dataEnvHtml;
+                }
+            }
+
+            // Format 1b: the full page through headless Microsoft
+            // Edge. The 202 answer is a silent JavaScript challenge
+            // HttpClient can never run, but Edge is a real browser
+            // and already installed on Windows 10/11, so it passes
+            // the check and returns the real page - listviews and
+            // loot included. Only tried when the direct fetch
+            // failed, before giving up to the tooltip format.
+            String edgeHtml = TryFetchFullPageWithEdge(url);
+            if (IsUsableEntityPageContent(edgeHtml, type, id))
+            {
+                SaveLocalPage(type, id, edgeHtml);
+                LastFetchStatus = 200;
+                LastFetchWasChallenge = false;
+                LastFetchError = "";
+                return edgeHtml;
             }
 
             // Format 2: tooltip JSON API (different host).
@@ -482,6 +534,138 @@ namespace WowHeadParser
             return html;
         }
 
+
+        private static readonly object EdgeLock = new object();
+
+        private static String PagesDirectory()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pages");
+        }
+
+        // pages\npc-3.html (also accepts npc=3.html / npc3.html,
+        // the names a browser "Save page as" tends to produce).
+        private static String TryLoadLocalPage(String type, int id)
+        {
+            try
+            {
+                String[] names =
+                {
+                    type + "-" + id + ".html",
+                    type + "=" + id + ".html",
+                    type + id + ".html",
+                };
+                foreach (String name in names)
+                {
+                    String path = Path.Combine(PagesDirectory(), name);
+                    if (!File.Exists(path))
+                        continue;
+                    String html = File.ReadAllText(path);
+                    if (IsUsableEntityPageContent(html, type, id)
+                        && !IsFallbackFormatPage(html))
+                        return html;
+                }
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        private static void SaveLocalPage(String type, int id, String html)
+        {
+            try
+            {
+                if (String.IsNullOrEmpty(html) || IsFallbackFormatPage(html))
+                    return;
+                Directory.CreateDirectory(PagesDirectory());
+                File.WriteAllText(
+                    Path.Combine(PagesDirectory(), type + "-" + id + ".html"),
+                    html, Encoding.UTF8);
+            }
+            catch (Exception) { }
+        }
+
+        private static String FindEdgeExecutable()
+        {
+            String[] roots =
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            };
+            foreach (String root in roots)
+            {
+                if (String.IsNullOrEmpty(root))
+                    continue;
+                String path = Path.Combine(root,
+                    "Microsoft", "Edge", "Application", "msedge.exe");
+                if (File.Exists(path))
+                    return path;
+            }
+            return null;
+        }
+
+        // Fetch the full page with headless Edge (--dump-dom runs
+        // the page JavaScript, including the anti-bot challenge,
+        // then prints the resulting DOM with the listview data).
+        // Returns "" when Edge is missing or anything fails; the
+        // caller then falls back to the tooltip format as before.
+        private static String TryFetchFullPageWithEdge(String url)
+        {
+            String edge = FindEdgeExecutable();
+            if (edge == null)
+                return "";
+
+            lock (EdgeLock)
+            {
+                String profileDir = Path.Combine(Path.GetTempPath(),
+                    "WowHeadParser-edge-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    ProcessStartInfo startInfo = new ProcessStartInfo();
+                    startInfo.FileName = edge;
+                    startInfo.Arguments =
+                        "--headless=new --disable-gpu --no-first-run "
+                        + "--disable-extensions --mute-audio "
+                        + "--user-data-dir=\"" + profileDir + "\" "
+                        + "--virtual-time-budget=20000 "
+                        + "--dump-dom \"" + url + "\"";
+                    startInfo.UseShellExecute = false;
+                    startInfo.CreateNoWindow = true;
+                    startInfo.RedirectStandardOutput = true;
+                    startInfo.RedirectStandardError = true;
+                    startInfo.StandardOutputEncoding = Encoding.UTF8;
+
+                    using (Process process = Process.Start(startInfo))
+                    {
+                        // Read asynchronously so a full pipe cannot
+                        // deadlock Edge before it finishes.
+                        System.Threading.Tasks.Task<String> output =
+                            process.StandardOutput.ReadToEndAsync();
+                        process.StandardError.ReadToEndAsync();
+                        if (!process.WaitForExit(90000))
+                        {
+                            try { process.Kill(); } catch (Exception) { }
+                            return "";
+                        }
+                        String html = output.Result ?? "";
+                        return IsChallengePage(html) ? "" : html;
+                    }
+                }
+                catch (Exception)
+                {
+                    return "";
+                }
+                finally
+                {
+                    try
+                    {
+                        if (Directory.Exists(profileDir))
+                            Directory.Delete(profileDir, true);
+                    }
+                    catch (Exception) { }
+                }
+            }
+        }
+
         // True when GetHtmlFromWowhead fell back to the tooltip
         // JSON / XML format: only name/quality/icon are known,
         // template fields such as level/type/family are not.
@@ -506,7 +690,18 @@ namespace WowHeadParser
 
         private static bool IsUsableEntityPage(String html, String type, int id)
         {
-            if (String.IsNullOrWhiteSpace(html) || IsFetchBlocked(html) || IsNotFoundPage(html))
+            if (IsFetchBlocked(html))
+                return false;
+            return IsUsableEntityPageContent(html, type, id);
+        }
+
+        // Content-only check, for pages that did not come from
+        // FetchWowheadOnce (saved local page, headless Edge):
+        // LastFetchStatus still describes the blocked direct
+        // fetch there and must not reject a good full page.
+        private static bool IsUsableEntityPageContent(String html, String type, int id)
+        {
+            if (String.IsNullOrWhiteSpace(html) || IsChallengePage(html) || IsNotFoundPage(html))
                 return false;
             return HasEntityLink(html, type, id)
                 || html.IndexOf("g_listviews", StringComparison.Ordinal) >= 0
