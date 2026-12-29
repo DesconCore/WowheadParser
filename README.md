@@ -18,8 +18,7 @@ equivalents (`trainer_spell`, `item_template_locale`, loot
 ## Current Support
 
 - [x] Creature (template + model, locale, faction, money, loot,
-      pickpocketing, skinning, vendor, trainer, quest starter/ender,
-      abilities)
+      pickpocketing, skinning, vendor, trainer, quest starter/ender)
 - [x] Gameobject (template, locale, loot, herbalism, mining,
       quest starter/ender)
 - [x] Item (template, locale, creates, loot, dropped by, sold by,

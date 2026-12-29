@@ -455,7 +455,6 @@ namespace WowHeadParser
                     rightListView.Items.Add("skinning");
                     rightListView.Items.Add("trainer");
                     rightListView.Items.Add("vendor");
-                    rightListView.Items.Add("abilities");
                     break;
                 }
                 // Gameobject

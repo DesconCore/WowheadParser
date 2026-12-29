@@ -95,11 +95,6 @@ namespace WowHeadParser.Entities
         public int level;
     }
 
-    class CreatureAbilityParsing
-    {
-        public int id;
-    }
-
     class QuestStarterEnderParsing
     {
         public int category;
@@ -277,18 +272,6 @@ namespace WowHeadParser.Entities
                 {
                     QuestStarterEnderParsing[] creatureQuestEnderDatas = JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(creatureQuestEnderJSon);
                     m_creatureQuestEnderDatas = creatureQuestEnderDatas;
-                    optionSelected = true;
-                }
-            }
-
-            if (IsCheckboxChecked("abilities"))
-            {
-                String creatureAbilitiesJSon = Tools.ExtractListviewData(creatureHtml, "abilities")
-                    ?? Tools.ExtractListviewData(creatureHtml, "spells");
-                if (creatureAbilitiesJSon != null)
-                {
-                    m_creatureAbilityDatas =
-                        JsonConvert.DeserializeObject<CreatureAbilityParsing[]>(creatureAbilitiesJSon);
                     optionSelected = true;
                 }
             }
@@ -803,33 +786,6 @@ namespace WowHeadParser.Entities
                 returnSql += m_creatureQuestEnderBuilder.ToString() + "\n";
             }
 
-            if (IsCheckboxChecked("abilities") && m_creatureAbilityDatas != null
-                && m_creatureAbilityDatas.Length > 0)
-            {
-                // Spells the NPC casts, in page order:
-                // creature_template_spell (CreatureID, Index, Spell).
-                // The table is keyed by (CreatureID, Index), so
-                // the generated SQL replaces this creature's spell
-                // list as a whole; review it first, Wowhead also
-                // lists aura/triggered spells that do not belong
-                // in the template.
-                returnSql += "-- Abilities: replaces creature_template_spell rows for NPC " + m_creatureTemplateData.id + "; review before importing, Wowhead may list aura/triggered spells.\n";
-                SqlBuilder abilitiesBuilder = new SqlBuilder("creature_template_spell", "CreatureID", SqlQueryType.DeleteInsert);
-                abilitiesBuilder.SetFieldsNames("Spell", "Index");
-                int abilityIndex = 0;
-                List<int> seenAbilities = new List<int>();
-                foreach (CreatureAbilityParsing abilityData in m_creatureAbilityDatas)
-                {
-                    if (abilityData.id <= 0 || seenAbilities.Contains(abilityData.id))
-                        continue;
-                    seenAbilities.Add(abilityData.id);
-                    abilitiesBuilder.AppendFieldsValue(m_creatureTemplateData.id, abilityData.id, abilityIndex++);
-                }
-                returnSql += abilitiesBuilder.ToString() + "\n";
-            }
-
-            if (IsCheckboxChecked("abilities") && (m_creatureAbilityDatas == null || m_creatureAbilityDatas.Length == 0))
-                returnSql += "-- Abilities: no abilities list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
             if (IsCheckboxChecked("vendor") && (m_npcVendorDatas == null || m_npcVendorDatas.Length == 0))
                 returnSql += "-- Vendor: no sells list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
             if (IsCheckboxChecked("skinning") && (m_creatureSkinningDatas == null || m_creatureSkinningDatas.Length == 0))
@@ -862,7 +818,6 @@ namespace WowHeadParser.Entities
         protected CreatureTrainerParsing[] m_creatureTrainerDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestStarterDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestEnderDatas;
-        protected CreatureAbilityParsing[] m_creatureAbilityDatas;
 
         protected SqlBuilder m_creatureTemplateBuilder;
         protected SqlBuilder m_creatureTemplateModelBuilder;
