@@ -169,6 +169,17 @@ namespace WowHeadParser
         private static readonly object SessionLock = new object();
         private static DateTime LastRequestUtc = DateTime.MinValue;
         private static bool SessionWarmedUp;
+        // Speed: once the WAF has challenged the direct fetch and
+        // the patient retry chain still failed, every following
+        // entity in a range used to repeat the whole chain
+        // (direct hit + 3s sleep + session re-warm + retry + 8s
+        // sleep + re-warm + retry) before the headless browser
+        // that actually works - ~8s of pure waiting per ID.
+        // Remember the block for a while and go straight to the
+        // headless browser; the direct path is retried after the
+        // window expires.
+        private static DateTime DirectFetchBlockedUntilUtc = DateTime.MinValue;
+        private static readonly object DirectBlockedLock = new object();
 
         // One shared client with cookies + compression and full
         // browser headers. Wowhead sits behind an anti-bot WAF:
@@ -274,7 +285,7 @@ namespace WowHeadParser
                 webClient = InitHttpClient();
 
             // Serialize every Wowhead request and keep at least
-            // 1.5s between them. Range mode runs 4 workers and the
+            // 0.7s between them. Range mode runs 4 workers and the
             // fallbacks used to fire up to 8 rapid hits per entity
             // (page + dataEnv + tooltip + xml, each retried), which
             // is what trips the WAF rate rules in the first place.
@@ -284,8 +295,8 @@ namespace WowHeadParser
                 for (int attempt = 0; attempt < maxAttempts; ++attempt)
                 {
                     TimeSpan sinceLast = DateTime.UtcNow - LastRequestUtc;
-                    if (sinceLast.TotalMilliseconds < 1500)
-                        Thread.Sleep(1500 - (int)sinceLast.TotalMilliseconds);
+                    if (sinceLast.TotalMilliseconds < 700)
+                        Thread.Sleep(700 - (int)sinceLast.TotalMilliseconds);
 
                     LastFetchStatus = 0;
                     LastFetchError = "";
@@ -356,7 +367,7 @@ namespace WowHeadParser
                                         // Rate limit: back off longer.
                                         if (!rateLimited && attempt >= 1)
                                             return html;
-                                        Thread.Sleep(rateLimited ? (attempt == 0 ? 5000 : 10000) : 3000);
+                                        Thread.Sleep(rateLimited ? (attempt == 0 ? 5000 : 10000) : 1000);
                                         continue;
                                     }
                                     return html;
@@ -421,8 +432,20 @@ namespace WowHeadParser
                 }
             }
 
+            bool directKnownBlocked;
+            lock (DirectBlockedLock)
+                directKnownBlocked = DateTime.UtcNow < DirectFetchBlockedUntilUtc;
+            String html = "";
+            if (directKnownBlocked)
+            {
+                LastFetchStatus = 202;
+                LastFetchWasChallenge = true;
+                LastFetchError = "HTTP 202 (direct fetch recently challenged; headless browser used)";
+            }
+            if (!directKnownBlocked)
+            {
             EnsureWowheadSession(webClient, false);
-            String html = FetchWowheadOnce(url, webClient);
+            html = FetchWowheadOnce(url, webClient);
             if (!isEntity)
                 return html;
             if (IsUsableEntityPage(html, type, id))
@@ -462,6 +485,14 @@ namespace WowHeadParser
                         html = retryHtml;
                 }
             }
+            if (IsFetchBlocked(html))
+            {
+                // The whole direct chain failed against the WAF:
+                // do not repeat it for every ID in the range.
+                lock (DirectBlockedLock)
+                    DirectFetchBlockedUntilUtc = DateTime.UtcNow.AddSeconds(90);
+            }
+            }
             // A real 404 means the entity does not exist; the
             // other formats would only repeat that.
             if (LastFetchStatus == 404 || IsNotFoundPage(html))
@@ -476,7 +507,7 @@ namespace WowHeadParser
             // behind the same WAF: asking again only adds rapid
             // hits and makes the block worse. Go straight to the
             // tooltip host in that case.
-            bool hostBlocked = IsFetchBlocked(html);
+            bool hostBlocked = directKnownBlocked || IsFetchBlocked(html);
 
             // Format 1: full page, Wrath data environment.
             if (!hostBlocked)
@@ -540,7 +571,47 @@ namespace WowHeadParser
         }
 
 
-        private static readonly object EdgeLock = new object();
+        // Headless speed: up to 3 browsers at once, each with its
+        // own persistent profile slot (a profile cannot be shared
+        // by two browser processes). Range mode has 4 workers;
+        // before, one global lock serialized every headless page
+        // AND each entity re-ran the front-page warm-up, so a
+        // 98-ID range paid 98 warm-ups + 98 entity loads, one at
+        // a time. Now each profile warms up once, the browser
+        // that worked is tried first, and the browser list is
+        // discovered once per process.
+        private const int HeadlessSlots = 3;
+        private static readonly object EdgeSlotLock = new object();
+        private static readonly bool[] EdgeSlotBusy = new bool[HeadlessSlots];
+        private static readonly HashSet<String> WarmedProfiles = new HashSet<String>();
+        private static List<String> CachedBrowsers;
+        private static String WorkingBrowser;
+
+        private static int AcquireEdgeSlot()
+        {
+            lock (EdgeSlotLock)
+            {
+                while (true)
+                {
+                    for (int i = 0; i < HeadlessSlots; ++i)
+                        if (!EdgeSlotBusy[i])
+                        {
+                            EdgeSlotBusy[i] = true;
+                            return i;
+                        }
+                    Monitor.Wait(EdgeSlotLock);
+                }
+            }
+        }
+
+        private static void ReleaseEdgeSlot(int slot)
+        {
+            lock (EdgeSlotLock)
+            {
+                EdgeSlotBusy[slot] = false;
+                Monitor.PulseAll(EdgeSlotLock);
+            }
+        }
 
         private static String PagesDirectory()
         {
@@ -765,7 +836,7 @@ namespace WowHeadParser
                     + "AppleWebKit/537.36 (KHTML, like Gecko) "
                     + "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0\" "
                     + "--user-data-dir=\"" + profileDir + "\" "
-                    + "--timeout=60000 "
+                    + "--timeout=25000 "
                     + "--dump-dom \"" + url + "\"";
                 startInfo.UseShellExecute = false;
                 startInfo.CreateNoWindow = true;
@@ -781,11 +852,11 @@ namespace WowHeadParser
                         process.StandardOutput.ReadToEndAsync();
                     System.Threading.Tasks.Task<String> errors =
                         process.StandardError.ReadToEndAsync();
-                    if (!process.WaitForExit(120000))
+                    if (!process.WaitForExit(45000))
                     {
                         try { process.Kill(); } catch (Exception) { }
                         diagnostic = Path.GetFileName(browser)
-                            + " timed out after 120s";
+                            + " timed out after 45s";
                         return "";
                     }
                     String html = output.Result ?? "";
@@ -829,7 +900,16 @@ namespace WowHeadParser
         // caller then falls back to the tooltip format as before.
         private static String TryFetchFullPageWithEdge(String url)
         {
-            List<String> browsers = FindBrowserExecutables();
+            List<String> browsers;
+            lock (EdgeSlotLock)
+            {
+                if (CachedBrowsers == null)
+                    CachedBrowsers = FindBrowserExecutables();
+                browsers = new List<String>(CachedBrowsers);
+                if (!String.IsNullOrEmpty(WorkingBrowser)
+                    && browsers.Remove(WorkingBrowser))
+                    browsers.Insert(0, WorkingBrowser);
+            }
             if (browsers.Count == 0)
             {
                 LastFullPageDiagnostic =
@@ -837,19 +917,35 @@ namespace WowHeadParser
                 return "";
             }
 
-            lock (EdgeLock)
+            int slot = AcquireEdgeSlot();
+            try
             {
                 List<String> diagnostics = new List<String>();
                 foreach (String browser in browsers)
                 {
+                    // Slot 0 keeps the original profile name so
+                    // the token already saved there is reused.
                     String profileDir = Path.Combine(PagesDirectory(),
                         "browser-profile-"
-                        + Path.GetFileNameWithoutExtension(browser));
+                        + Path.GetFileNameWithoutExtension(browser)
+                        + (slot == 0 ? "" : "-" + slot));
                     String diagnostic;
 
-                    // Warm-up: front page first, same profile.
-                    RunHeadlessDumpDom(browser, profileDir,
-                        "https://www.wowhead.com/wotlk", out diagnostic);
+                    // Warm-up only once per profile: the token
+                    // cookie persists in the profile, so repeating
+                    // the front page for every entity just doubled
+                    // the time. A failed entity attempt below
+                    // re-warms once before its retry.
+                    bool warmed;
+                    lock (EdgeSlotLock)
+                        warmed = WarmedProfiles.Contains(profileDir);
+                    if (!warmed)
+                    {
+                        RunHeadlessDumpDom(browser, profileDir,
+                            "https://www.wowhead.com/wotlk", out diagnostic);
+                        lock (EdgeSlotLock)
+                            WarmedProfiles.Add(profileDir);
+                    }
 
                     String type;
                     int id;
@@ -858,20 +954,14 @@ namespace WowHeadParser
                     {
                         String html = RunHeadlessDumpDom(browser,
                             profileDir, url, out diagnostic);
-                        // A big rendered page is the real page even
-                        // if anti-bot script names are embedded in
-                        // it; IsChallengePage now requires the
-                        // absence of real content. For entity pages
-                        // also require the entity data itself, so a
-                        // wrong/empty page is reported honestly
-                        // instead of being returned and discarded
-                        // silently by the caller.
                         if (!String.IsNullOrEmpty(html)
                             && !IsChallengePage(html)
                             && (!isEntity
                                 || IsUsableEntityPageContent(html, type, id)))
                         {
                             LastFullPageDiagnostic = "";
+                            lock (EdgeSlotLock)
+                                WorkingBrowser = browser;
                             return html;
                         }
                         if (diagnostic.Length == 0
@@ -881,9 +971,22 @@ namespace WowHeadParser
                                 + " chars) without the entity data";
                         if (diagnostic.Length > 0)
                             diagnostics.Add(diagnostic);
-                        // Give the challenge token a moment before
-                        // the retry in the same profile.
-                        Thread.Sleep(3000);
+                        if (attempt == 0)
+                        {
+                            // Token may have expired: re-warm this
+                            // profile once, then retry the entity.
+                            RunHeadlessDumpDom(browser, profileDir,
+                                "https://www.wowhead.com/wotlk", out diagnostic);
+                        }
+                    }
+                    // This browser failed: forget its warm state so
+                    // the next entity does not trust a dead token,
+                    // and stop preferring it.
+                    lock (EdgeSlotLock)
+                    {
+                        WarmedProfiles.Remove(profileDir);
+                        if (WorkingBrowser == browser)
+                            WorkingBrowser = null;
                     }
                 }
 
@@ -891,6 +994,10 @@ namespace WowHeadParser
                     ? String.Join("; ", diagnostics.ToArray())
                     : "headless browser returned no usable page";
                 return "";
+            }
+            finally
+            {
+                ReleaseEdgeSlot(slot);
             }
         }
 
