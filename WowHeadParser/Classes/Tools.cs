@@ -285,7 +285,7 @@ namespace WowHeadParser
                 webClient = InitHttpClient();
 
             // Serialize every Wowhead request and keep at least
-            // 0.7s between them. Range mode runs 4 workers and the
+            // 1.5s between them. Range mode runs 4 workers and the
             // fallbacks used to fire up to 8 rapid hits per entity
             // (page + dataEnv + tooltip + xml, each retried), which
             // is what trips the WAF rate rules in the first place.
@@ -295,8 +295,8 @@ namespace WowHeadParser
                 for (int attempt = 0; attempt < maxAttempts; ++attempt)
                 {
                     TimeSpan sinceLast = DateTime.UtcNow - LastRequestUtc;
-                    if (sinceLast.TotalMilliseconds < 700)
-                        Thread.Sleep(700 - (int)sinceLast.TotalMilliseconds);
+                    if (sinceLast.TotalMilliseconds < 1500)
+                        Thread.Sleep(1500 - (int)sinceLast.TotalMilliseconds);
 
                     LastFetchStatus = 0;
                     LastFetchError = "";
@@ -367,7 +367,7 @@ namespace WowHeadParser
                                         // Rate limit: back off longer.
                                         if (!rateLimited && attempt >= 1)
                                             return html;
-                                        Thread.Sleep(rateLimited ? (attempt == 0 ? 5000 : 10000) : 1000);
+                                        Thread.Sleep(rateLimited ? (attempt == 0 ? 5000 : 10000) : 3000);
                                         continue;
                                     }
                                     return html;
@@ -490,7 +490,7 @@ namespace WowHeadParser
                 // The whole direct chain failed against the WAF:
                 // do not repeat it for every ID in the range.
                 lock (DirectBlockedLock)
-                    DirectFetchBlockedUntilUtc = DateTime.UtcNow.AddSeconds(90);
+                    DirectFetchBlockedUntilUtc = DateTime.UtcNow.AddSeconds(300);
             }
             }
             // A real 404 means the entity does not exist; the
@@ -571,16 +571,58 @@ namespace WowHeadParser
         }
 
 
-        // Headless speed: up to 3 browsers at once, each with its
-        // own persistent profile slot (a profile cannot be shared
-        // by two browser processes). Range mode has 4 workers;
-        // before, one global lock serialized every headless page
-        // AND each entity re-ran the front-page warm-up, so a
-        // 98-ID range paid 98 warm-ups + 98 entity loads, one at
-        // a time. Now each profile warms up once, the browser
-        // that worked is tried first, and the browser list is
-        // discovered once per process.
-        private const int HeadlessSlots = 3;
+        // Headless anti-bot pacing: ONE browser at a time.
+        // Three parallel headless browsers (each with a fresh
+        // profile slot, so no WAF token) hammering Wowhead at
+        // once is exactly what trips the anti-bot: a Creature
+        // range came back with ID after ID blocked (HTTP 202).
+        // Serialized loads with a minimum gap, one shared
+        // profile that keeps its token, warm-up once, and a
+        // shared cooldown after a challenge are slower per page
+        // but the pages actually arrive.
+        private const int HeadlessSlots = 1;
+        private const int HeadlessMinGapMs = 2500;
+        private static DateTime LastHeadlessLoadUtc = DateTime.MinValue;
+        private static DateTime HeadlessCooldownUntilUtc = DateTime.MinValue;
+        private static readonly object HeadlessPaceLock = new object();
+
+        // Wait out a shared anti-bot cooldown (set when a
+        // headless load got the challenge page) plus the
+        // minimum gap between headless loads. Called with the
+        // single slot held, so a range pauses as a whole
+        // instead of burning every remaining ID as "blocked"
+        // in a few seconds.
+        private static void WaitHeadlessPacing()
+        {
+            while (true)
+            {
+                int waitMs;
+                lock (HeadlessPaceLock)
+                {
+                    DateTime now = DateTime.UtcNow;
+                    DateTime earliest = LastHeadlessLoadUtc.AddMilliseconds(HeadlessMinGapMs);
+                    if (HeadlessCooldownUntilUtc > earliest)
+                        earliest = HeadlessCooldownUntilUtc;
+                    waitMs = (int)(earliest - now).TotalMilliseconds;
+                    if (waitMs <= 0)
+                    {
+                        LastHeadlessLoadUtc = now;
+                        return;
+                    }
+                }
+                Thread.Sleep(Math.Min(waitMs, 1000));
+            }
+        }
+
+        private static void StartHeadlessCooldown(int seconds)
+        {
+            lock (HeadlessPaceLock)
+            {
+                DateTime until = DateTime.UtcNow.AddSeconds(seconds);
+                if (until > HeadlessCooldownUntilUtc)
+                    HeadlessCooldownUntilUtc = until;
+            }
+        }
         private static readonly object EdgeSlotLock = new object();
         private static readonly bool[] EdgeSlotBusy = new bool[HeadlessSlots];
         private static readonly HashSet<String> WarmedProfiles = new HashSet<String>();
@@ -814,6 +856,7 @@ namespace WowHeadParser
             String profileDir, String url, out String diagnostic)
         {
             diagnostic = "";
+            WaitHeadlessPacing();
             try
             {
                 Directory.CreateDirectory(profileDir);
@@ -836,7 +879,7 @@ namespace WowHeadParser
                     + "AppleWebKit/537.36 (KHTML, like Gecko) "
                     + "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0\" "
                     + "--user-data-dir=\"" + profileDir + "\" "
-                    + "--timeout=25000 "
+                    + "--timeout=45000 "
                     + "--dump-dom \"" + url + "\"";
                 startInfo.UseShellExecute = false;
                 startInfo.CreateNoWindow = true;
@@ -852,11 +895,11 @@ namespace WowHeadParser
                         process.StandardOutput.ReadToEndAsync();
                     System.Threading.Tasks.Task<String> errors =
                         process.StandardError.ReadToEndAsync();
-                    if (!process.WaitForExit(45000))
+                    if (!process.WaitForExit(75000))
                     {
                         try { process.Kill(); } catch (Exception) { }
                         diagnostic = Path.GetFileName(browser)
-                            + " timed out after 45s";
+                            + " timed out after 75s";
                         return "";
                     }
                     String html = output.Result ?? "";
@@ -923,34 +966,48 @@ namespace WowHeadParser
                 List<String> diagnostics = new List<String>();
                 foreach (String browser in browsers)
                 {
-                    // Slot 0 keeps the original profile name so
-                    // the token already saved there is reused.
                     String profileDir = Path.Combine(PagesDirectory(),
                         "browser-profile-"
-                        + Path.GetFileNameWithoutExtension(browser)
-                        + (slot == 0 ? "" : "-" + slot));
+                        + Path.GetFileNameWithoutExtension(browser));
                     String diagnostic;
+                    bool challenged = false;
 
-                    // Warm-up only once per profile: the token
-                    // cookie persists in the profile, so repeating
-                    // the front page for every entity just doubled
-                    // the time. A failed entity attempt below
-                    // re-warms once before its retry.
+                    // Warm-up once per profile, and only count it
+                    // as warmed when the front page really came
+                    // through: a challenge page there means the
+                    // token was just set and the page must load
+                    // once more before any entity page.
                     bool warmed;
                     lock (EdgeSlotLock)
                         warmed = WarmedProfiles.Contains(profileDir);
                     if (!warmed)
                     {
-                        RunHeadlessDumpDom(browser, profileDir,
-                            "https://www.wowhead.com/wotlk", out diagnostic);
-                        lock (EdgeSlotLock)
-                            WarmedProfiles.Add(profileDir);
+                        String warmHtml = RunHeadlessDumpDom(browser,
+                            profileDir, "https://www.wowhead.com/wotlk",
+                            out diagnostic);
+                        if (String.IsNullOrEmpty(warmHtml)
+                            || IsChallengePage(warmHtml))
+                            warmHtml = RunHeadlessDumpDom(browser,
+                                profileDir, "https://www.wowhead.com/wotlk",
+                                out diagnostic);
+                        if (!String.IsNullOrEmpty(warmHtml)
+                            && !IsChallengePage(warmHtml))
+                        {
+                            lock (EdgeSlotLock)
+                                WarmedProfiles.Add(profileDir);
+                        }
                     }
 
                     String type;
                     int id;
                     bool isEntity = TryParseEntityUrl(url, out type, out id);
-                    for (int attempt = 0; attempt < 2; attempt++)
+                    // Up to 3 rounds for THIS entity. A challenge
+                    // does not fail the ID right away and must
+                    // never burn the rest of the range: start a
+                    // shared cooldown (every worker waits it out
+                    // in WaitHeadlessPacing), re-warm the profile
+                    // so the token refreshes, then retry.
+                    for (int attempt = 0; attempt < 3; attempt++)
                     {
                         String html = RunHeadlessDumpDom(browser,
                             profileDir, url, out diagnostic);
@@ -964,6 +1021,7 @@ namespace WowHeadParser
                                 WorkingBrowser = browser;
                             return html;
                         }
+                        challenged = IsChallengePage(html);
                         if (diagnostic.Length == 0
                             && !String.IsNullOrEmpty(html))
                             diagnostic = Path.GetFileName(browser)
@@ -971,22 +1029,35 @@ namespace WowHeadParser
                                 + " chars) without the entity data";
                         if (diagnostic.Length > 0)
                             diagnostics.Add(diagnostic);
-                        if (attempt == 0)
+                        if (!challenged)
+                            break;
+                        if (attempt < 2)
                         {
-                            // Token may have expired: re-warm this
-                            // profile once, then retry the entity.
+                            StartHeadlessCooldown(attempt == 0 ? 20 : 45);
+                            lock (EdgeSlotLock)
+                                WarmedProfiles.Remove(profileDir);
+                            // Pacing waits out the cooldown, then
+                            // this re-warm refreshes the token.
                             RunHeadlessDumpDom(browser, profileDir,
-                                "https://www.wowhead.com/wotlk", out diagnostic);
+                                "https://www.wowhead.com/wotlk",
+                                out diagnostic);
                         }
                     }
-                    // This browser failed: forget its warm state so
-                    // the next entity does not trust a dead token,
-                    // and stop preferring it.
                     lock (EdgeSlotLock)
                     {
                         WarmedProfiles.Remove(profileDir);
                         if (WorkingBrowser == browser)
                             WorkingBrowser = null;
+                    }
+                    if (challenged)
+                    {
+                        // Do NOT cycle through the other browsers
+                        // now: each has a fresh profile without a
+                        // token and only adds more challenged hits.
+                        // Pause the whole range instead; the next
+                        // ID probes again after the cooldown.
+                        StartHeadlessCooldown(60);
+                        break;
                     }
                 }
 
