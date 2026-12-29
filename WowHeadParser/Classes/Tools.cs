@@ -494,9 +494,18 @@ namespace WowHeadParser
             }
             }
             // A real 404 means the entity does not exist; the
-            // other formats would only repeat that.
+            // other formats would only repeat that. A not-found
+            // page can still arrive behind a 202 challenge
+            // status (range gaps such as npc 9-12 do not exist
+            // on Wowhead): report it as not found, never as
+            // anti-bot, or every gap in a range looks blocked.
             if (LastFetchStatus == 404 || IsNotFoundPage(html))
+            {
+                LastFetchStatus = 404;
+                LastFetchWasChallenge = false;
+                LastFetchError = "";
                 return html;
+            }
 
             int primaryStatus = LastFetchStatus;
             bool primaryChallenge = LastFetchWasChallenge;
@@ -521,6 +530,45 @@ namespace WowHeadParser
                 }
             }
 
+            // Existence check before the headless browser: IDs
+            // that do not exist on Wowhead (range gaps such as
+            // npc 9-12) used to burn a headless load plus the
+            // anti-bot cooldowns and then be reported as
+            // "blocked (HTTP 202)", because the primary fetch
+            // status was restored at the end. The tooltip host
+            // is separate from the challenged www host and
+            // answers definitively: a name means it exists, an
+            // error/404 means it does not. Only a definitive
+            // not-found stops here; a challenged or empty
+            // tooltip answer is inconclusive and the headless
+            // full page below still gets its chance. Zones are
+            // skipped: their tooltip record is not a reliable
+            // existence oracle.
+            String tooltipSynthesized = null;
+            bool tooltipChecked = false;
+            if (type != "zone")
+            {
+                String tooltipUrlEarly = "https://nether.wowhead.com/wotlk/tooltip/" + type + "/" + id + "?locale=0";
+                String tooltipJsonEarly = FetchWowheadOnce(tooltipUrlEarly, webClient);
+                int tooltipStatus = LastFetchStatus;
+                bool tooltipChallenge = LastFetchWasChallenge;
+                tooltipChecked = true;
+                tooltipSynthesized = SynthesizePageFromTooltipJson(tooltipJsonEarly, type, id);
+                if (tooltipSynthesized == null && !tooltipChallenge
+                    && IsTooltipNotFound(tooltipJsonEarly, tooltipStatus))
+                {
+                    LastFetchStatus = 404;
+                    LastFetchWasChallenge = false;
+                    LastFetchError = "";
+                    return "";
+                }
+                // Restore the primary failure for the report
+                // below; the tooltip probe must not rewrite it.
+                LastFetchStatus = primaryStatus;
+                LastFetchWasChallenge = primaryChallenge;
+                LastFetchError = primaryError;
+            }
+
             // Format 1b: the full page through headless Microsoft
             // Edge. The 202 answer is a silent JavaScript challenge
             // HttpClient can never run, but Edge is a real browser
@@ -537,11 +585,27 @@ namespace WowHeadParser
                 LastFetchError = "";
                 return edgeHtml;
             }
+            // The headless browser got Wowhead's own not-found
+            // page: the ID does not exist. Report 404, not the
+            // blocked primary fetch.
+            if (IsNotFoundPage(edgeHtml))
+            {
+                LastFetchStatus = 404;
+                LastFetchWasChallenge = false;
+                LastFetchError = "";
+                return edgeHtml;
+            }
 
             // Format 2: tooltip JSON API (different host).
-            String tooltipUrl = "https://nether.wowhead.com/wotlk/tooltip/" + type + "/" + id + "?locale=0";
-            String tooltipJson = FetchWowheadOnce(tooltipUrl, webClient);
-            String synthesized = SynthesizePageFromTooltipJson(tooltipJson, type, id);
+            // Reuse the existence-check answer when there is
+            // one instead of asking the tooltip host twice.
+            String synthesized = tooltipSynthesized;
+            if (!tooltipChecked)
+            {
+                String tooltipUrl = "https://nether.wowhead.com/wotlk/tooltip/" + type + "/" + id + "?locale=0";
+                String tooltipJson = FetchWowheadOnce(tooltipUrl, webClient);
+                synthesized = SynthesizePageFromTooltipJson(tooltipJson, type, id);
+            }
             if (synthesized != null)
             {
                 LastFetchStatus = 200;
@@ -1021,6 +1085,19 @@ namespace WowHeadParser
                                 WorkingBrowser = browser;
                             return html;
                         }
+                        // Wowhead's own not-found page: the ID
+                        // does not exist (range gaps such as
+                        // npc 9-12). Hand it back at once - no
+                        // challenge cooldown, no other browser,
+                        // and the caller reports 404 instead of
+                        // anti-bot for every gap in the range.
+                        if (isEntity && IsNotFoundPage(html))
+                        {
+                            LastFullPageDiagnostic = "";
+                            lock (EdgeSlotLock)
+                                WorkingBrowser = browser;
+                            return html;
+                        }
                         challenged = IsChallengePage(html);
                         if (diagnostic.Length == 0
                             && !String.IsNullOrEmpty(html))
@@ -1156,6 +1233,29 @@ namespace WowHeadParser
             catch (Exception)
             {
                 return null;
+            }
+        }
+
+        // Definitive "this ID does not exist" from the tooltip
+        // host: HTTP 404, or a JSON error record. Anything else
+        // (challenge page, empty body, network failure) is
+        // inconclusive and must not label a real entity as
+        // not found.
+        private static bool IsTooltipNotFound(String json, int status)
+        {
+            if (status == 404)
+                return true;
+            if (String.IsNullOrWhiteSpace(json) || IsChallengePage(json))
+                return false;
+            try
+            {
+                JObject data = JObject.Parse(json);
+                return data["error"] != null
+                    && String.IsNullOrWhiteSpace((String)data["name"]);
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 
