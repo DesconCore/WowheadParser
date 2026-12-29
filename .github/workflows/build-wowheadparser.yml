@@ -51,6 +51,38 @@ jobs:
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
 
+      # Stamp the release version into the program so its update
+      # check compares against the right current version. A tag
+      # must be exactly v<major>.<minor>.<patch> (e.g. v1.0.0);
+      # artifact-only runs keep the version from AssemblyInfo.cs.
+      - name: Stamp version from tag
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = ""
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          }
+          if (-not $tag) {
+            Write-Host "No tag: keeping the version from AssemblyInfo.cs."
+            exit 0
+          }
+          if ($tag -notmatch '^v(\d+)\.(\d+)\.(\d+)$') {
+            throw "Invalid tag '$tag'. Use only the version, e.g. v1.0.0."
+          }
+          $version = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
+          $path = "WowHeadParser\Properties\AssemblyInfo.cs"
+          $text = Get-Content -LiteralPath $path -Raw
+          $text = $text -replace 'AssemblyVersion\("[^"]*"\)', "AssemblyVersion(`"$version.0`")"
+          $text = $text -replace 'AssemblyFileVersion\("[^"]*"\)', "AssemblyFileVersion(`"$version.0`")"
+          $text = $text -replace 'AssemblyInformationalVersion\("[^"]*"\)', "AssemblyInformationalVersion(`"$version`")"
+          Set-Content -LiteralPath $path -Value $text -Encoding UTF8 -NoNewline
+          Write-Host "Stamped version $version from tag $tag."
+
       # Old-style .NET Framework 4.7.2 WinForms project. No NuGet
       # restore is needed: Newtonsoft.Json.dll is referenced
       # directly from the project folder.
