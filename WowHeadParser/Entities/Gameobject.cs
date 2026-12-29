@@ -211,6 +211,19 @@ namespace WowHeadParser.Entities
                 }
             }
 
+            if (IsCheckboxChecked("objective of"))
+            {
+                String objectiveJson = Tools.ExtractListviewData(gameobjectHtml, "objective-of-quest")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "objective-of")
+                    ?? Tools.ExtractListviewData(gameobjectHtml, "objectives-of-quest");
+                if (objectiveJson != null)
+                {
+                    m_gameobjectObjectiveOfDatas =
+                        JsonConvert.DeserializeObject<GameObjectQuestParsing[]>(objectiveJson);
+                    optionSelected = true;
+                }
+            }
+
             if (optionSelected || entityFound)
                 return true;
             return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
@@ -451,6 +464,18 @@ namespace WowHeadParser.Entities
                 returnSql += questEnderBuilder.ToString() + "\n";
             }
 
+            if (IsCheckboxChecked("objective of") && m_gameobjectObjectiveOfDatas != null
+                && m_gameobjectObjectiveOfDatas.Length > 0)
+            {
+                // Gameobject objectives are negative in AzerothCore.
+                returnSql += "-- Objective of: fills RequiredNpcOrGo1 (negative = gameobject) only where empty; check the count by hand.\n";
+                foreach (GameObjectQuestParsing questData in m_gameobjectObjectiveOfDatas)
+                    returnSql += "UPDATE quest_template SET RequiredNpcOrGo1 = -" + m_data.id
+                        + ", RequiredNpcOrGoCount1 = 1 WHERE ID = " + questData.id
+                        + " AND RequiredNpcOrGo1 = 0;\n";
+            }
+            if (IsCheckboxChecked("objective of") && (m_gameobjectObjectiveOfDatas == null || m_gameobjectObjectiveOfDatas.Length == 0))
+                returnSql += "-- Objective of: object " + m_data.id + " is no quest objective on the Wowhead page.\n";
             if (IsCheckboxChecked("quest starter") && (m_gameobjectQuestStarterDatas == null || m_gameobjectQuestStarterDatas.Length == 0))
                 returnSql += "-- Quest starter: object " + m_data.id + " starts no quest on the Wowhead page.\n";
             if (IsCheckboxChecked("quest ender") && (m_gameobjectQuestEnderDatas == null || m_gameobjectQuestEnderDatas.Length == 0))
@@ -492,6 +517,7 @@ namespace WowHeadParser.Entities
         protected GameObjectLootParsing[] m_gameobjectMiningDatas;
         protected GameObjectQuestParsing[] m_gameobjectQuestStarterDatas;
         protected GameObjectQuestParsing[] m_gameobjectQuestEnderDatas;
+        protected GameObjectQuestParsing[] m_gameobjectObjectiveOfDatas;
 
         protected SqlBuilder m_gameobjectLootBuilder;
         protected SqlBuilder m_gameobjectHerbalismBuilder;

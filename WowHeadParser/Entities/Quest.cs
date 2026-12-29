@@ -102,7 +102,7 @@ namespace WowHeadParser.Entities
                     m_data.id = requestedId;
                 entityFound = true;
             }
-            if (IsCheckboxChecked("template"))
+            if (IsCheckboxChecked("template") || IsCheckboxChecked("locale"))
                 optionSelected = true;
 
             if (IsCheckboxChecked("starter/ender"))
@@ -378,6 +378,34 @@ namespace WowHeadParser.Entities
                 }
                 else
                     sqlRequest += "-- Template skipped: quest name not found on the Wowhead page.\n";
+            }
+
+            if (IsCheckboxChecked("locale"))
+            {
+                int localeIndex = Properties.Settings.Default.localIndex;
+                String locale = "";
+                switch (localeIndex)
+                {
+                    case 1: locale = "koKR"; break;
+                    case 2: locale = "frFR"; break;
+                    case 3: locale = "deDE"; break;
+                    case 4: locale = "zhCN"; break;
+                    case 5: locale = "zhTW"; break;
+                    case 6: locale = "esES"; break;
+                    case 7: locale = "esMX"; break;
+                    case 8: locale = "ruRU"; break;
+                    case 9: locale = "ptBR"; break;
+                    case 10: locale = "itIT"; break;
+                }
+                if (locale != "" && !String.IsNullOrEmpty(m_data.name))
+                {
+                    SqlBuilder localeBuilder = new SqlBuilder("quest_template_locale", "ID", SqlQueryType.InsertOrUpdate);
+                    localeBuilder.SetFieldsNames("locale", "LogTitle");
+                    localeBuilder.AppendFieldsValue(m_data.id, locale, m_data.name);
+                    sqlRequest += localeBuilder.ToString() + "\n";
+                }
+                else
+                    sqlRequest += "-- Locale skipped: English (www) has no quest_template_locale row; pick another language, or use template for the English title.\n";
             }
 
             if (IsCheckboxChecked("starter/ender"))

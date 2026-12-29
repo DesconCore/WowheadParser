@@ -455,6 +455,7 @@ namespace WowHeadParser
                     rightListView.Items.Add("skinning");
                     rightListView.Items.Add("trainer");
                     rightListView.Items.Add("vendor");
+                    rightListView.Items.Add("objective of");
                     break;
                 }
                 // Gameobject
@@ -469,6 +470,7 @@ namespace WowHeadParser
                     leftListView.Items.Add("mining");
                     leftListView.Items.Add("quest starter");
                     leftListView.Items.Add("quest ender");
+                    leftListView.Items.Add("objective of");
                     break;
                 }
                 // Item
@@ -486,6 +488,8 @@ namespace WowHeadParser
                     leftListView.Items.Add("disenchanting");
                     leftListView.Items.Add("prospecting");
                     leftListView.Items.Add("milling");
+                    leftListView.Items.Add("reward from");
+                    leftListView.Items.Add("objective of");
                     break;
                 }
                 // Quest
@@ -498,6 +502,7 @@ namespace WowHeadParser
                     leftListView.Items.Add("serie");
                     leftListView.Items.Add("starter/ender");
                     leftListView.Items.Add("team");
+                    leftListView.Items.Add("locale");
                     break;
                 }
                 // Zone

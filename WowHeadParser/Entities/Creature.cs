@@ -276,6 +276,19 @@ namespace WowHeadParser.Entities
                 }
             }
 
+            if (IsCheckboxChecked("objective of"))
+            {
+                String objectiveJson = Tools.ExtractListviewData(creatureHtml, "objective-of-quest")
+                    ?? Tools.ExtractListviewData(creatureHtml, "objective-of")
+                    ?? Tools.ExtractListviewData(creatureHtml, "objectives-of-quest");
+                if (objectiveJson != null)
+                {
+                    m_creatureObjectiveOfDatas =
+                        JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(objectiveJson);
+                    optionSelected = true;
+                }
+            }
+
             if (optionSelected || entityFound)
                 return true;
             return FailParse("unexpected Wowhead page format: " + GetWowheadUrl());
@@ -523,6 +536,15 @@ namespace WowHeadParser.Entities
                     returnSql += m_creatureTemplateModelBuilder.ToString() + "\n";
                 }
             }
+
+            // HealthModifier comes with the entity data but was
+            // never written; only a real multiplier is trusted.
+            if (!m_fromFallbackFormat && IsCheckboxChecked("template")
+                && m_creatureTemplateData.healthModifier > 0
+                && m_creatureTemplateData.healthModifier != 1)
+                returnSql += "UPDATE creature_template SET HealthModifier = "
+                    + Tools.NormalizeFloat(m_creatureTemplateData.healthModifier)
+                    + " WHERE entry = " + m_creatureTemplateData.id + ";\n";
 
             // faction
             if (!m_fromFallbackFormat && IsCheckboxChecked("simple faction"))
@@ -786,6 +808,17 @@ namespace WowHeadParser.Entities
                 returnSql += m_creatureQuestEnderBuilder.ToString() + "\n";
             }
 
+            if (IsCheckboxChecked("objective of") && m_creatureObjectiveOfDatas != null
+                && m_creatureObjectiveOfDatas.Length > 0)
+            {
+                returnSql += "-- Objective of: fills RequiredNpcOrGo1 only where empty; check the kill count by hand.\n";
+                foreach (QuestStarterEnderParsing questData in m_creatureObjectiveOfDatas)
+                    returnSql += "UPDATE quest_template SET RequiredNpcOrGo1 = " + m_creatureTemplateData.id
+                        + ", RequiredNpcOrGoCount1 = 1 WHERE ID = " + questData.id
+                        + " AND RequiredNpcOrGo1 = 0;\n";
+            }
+            if (IsCheckboxChecked("objective of") && (m_creatureObjectiveOfDatas == null || m_creatureObjectiveOfDatas.Length == 0))
+                returnSql += "-- Objective of: creature " + m_creatureTemplateData.id + " is no quest objective on the Wowhead page.\n";
             if (IsCheckboxChecked("vendor") && (m_npcVendorDatas == null || m_npcVendorDatas.Length == 0))
                 returnSql += "-- Vendor: no sells list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
             if (IsCheckboxChecked("skinning") && (m_creatureSkinningDatas == null || m_creatureSkinningDatas.Length == 0))
@@ -818,6 +851,7 @@ namespace WowHeadParser.Entities
         protected CreatureTrainerParsing[] m_creatureTrainerDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestStarterDatas;
         protected QuestStarterEnderParsing[] m_creatureQuestEnderDatas;
+        protected QuestStarterEnderParsing[] m_creatureObjectiveOfDatas;
 
         protected SqlBuilder m_creatureTemplateBuilder;
         protected SqlBuilder m_creatureTemplateModelBuilder;

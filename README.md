@@ -17,13 +17,16 @@ equivalents (`trainer_spell`, `item_template_locale`, loot
 
 ## Current Support
 
-- [x] Creature (template + model, locale, faction, money, loot,
-      pickpocketing, skinning, vendor, trainer, quest starter/ender)
+- [x] Creature (template + model + health modifier, locale, faction,
+      money, loot, pickpocketing, skinning, vendor, trainer,
+      quest starter/ender, objective of)
 - [x] Gameobject (template, locale, loot, herbalism, mining,
-      quest starter/ender)
-- [x] Item (template, locale, creates, loot, dropped by, sold by,
-      contained in, disenchanting, prospecting, milling)
-- [x] Quest (template, starter/ender incl. gameobjects, serie, class, team)
+      quest starter/ender, objective of)
+- [x] Item (template incl. required level/inventory type, locale,
+      creates, loot, dropped by, sold by, contained in,
+      disenchanting, prospecting, milling, reward from, objective of)
+- [x] Quest (template, locale, starter/ender incl. gameobjects,
+      serie, class, team)
 - [x] Zone (fishing loot; zone mode lists creatures/objects/quests)
 
 Supported WoW version: **3.3.5.12340 (Wrath of the Lich King)**.
@@ -61,6 +64,10 @@ Supported WoW version: **3.3.5.12340 (Wrath of the Lich King)**.
   plus `INSERT IGNORE` rows for `trainer` and
   `creature_default_trainer`. Check `trainer.Type`/`Requirement`
   and any existing default trainer by hand.
+- Reward-from/objective-of only fill an empty first quest slot
+  (`RewardItem1`/`RequiredItem1`/`RequiredNpcOrGo1`, gameobjects
+  negative) and never overwrite stock rows; Wowhead does not give
+  the slot, count or choice-vs-guaranteed, so review those by hand.
 - Deletes only remove the exact key+item pairs being inserted, so
   unrelated custom rows survive.
 

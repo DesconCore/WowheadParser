@@ -21,6 +21,8 @@ namespace WowHeadParser.Entities
             public int classs;
             public int subclass;
             public int quality;
+            public int reqlevel;
+            public int slot;
         }
 
         public struct ItemSpellParsing
@@ -176,6 +178,28 @@ namespace WowHeadParser.Entities
                 optionSelected = true;
             }
 
+            // Quest relations: reward-from / objective-of lists
+            // (aliases cover Wowhead listview id variants).
+            foreach (String questOption in new String[] { "reward from", "objective of" })
+            {
+                if (!IsCheckboxChecked(questOption))
+                    continue;
+                String questJson = null;
+                foreach (String listviewId in questOption == "reward from"
+                    ? new String[] { "reward-from-quest", "reward-from", "rewards-from-quest" }
+                    : new String[] { "objective-of-quest", "objective-of", "objectives-of-quest" })
+                {
+                    questJson = Tools.ExtractListviewData(itemHtml, listviewId);
+                    if (questJson != null) break;
+                }
+                if (questJson == null) continue;
+                ItemCreateItemParsing[] questDatas =
+                    JsonConvert.DeserializeObject<ItemCreateItemParsing[]>(questJson);
+                if (questOption == "reward from") m_itemRewardFromDatas = questDatas;
+                else m_itemObjectiveOfDatas = questDatas;
+                optionSelected = true;
+            }
+
             if (IsCheckboxChecked("contained in"))
             {
                 String containedObjectJson = Tools.ExtractListviewData(itemHtml, "contained-in-object");
@@ -243,6 +267,16 @@ namespace WowHeadParser.Entities
                         values.Add(m_data.subclass.ToString());
                     }
 
+                    if (m_data.reqlevel > 0)
+                    {
+                        fields.Add("RequiredLevel");
+                        values.Add(m_data.reqlevel.ToString());
+                    }
+                    if (m_data.slot > 0)
+                    {
+                        fields.Add("InventoryType");
+                        values.Add(m_data.slot.ToString());
+                    }
                     if (!String.IsNullOrEmpty(m_data.description))
                     {
                         fields.Add("description");
@@ -451,6 +485,29 @@ namespace WowHeadParser.Entities
                 returnSql += containedItemBuilder.ToString() + "\n";
             }
 
+            // Reward from / objective of: Wowhead does not say
+            // the slot, count or choice-vs-guaranteed, so only
+            // fill an empty first slot and say to review. A row
+            // already set (stock data) is never overwritten.
+            if (IsCheckboxChecked("reward from") && m_itemRewardFromDatas != null
+                && m_itemRewardFromDatas.Length > 0)
+            {
+                returnSql += "-- Reward from: fills RewardItem1 only where empty; check choice rewards (RewardChoiceItem) and counts by hand.\n";
+                foreach (ItemCreateItemParsing questData in m_itemRewardFromDatas)
+                    returnSql += "UPDATE quest_template SET RewardItem1 = " + m_data.id
+                        + ", RewardAmount1 = 1 WHERE ID = " + questData.id
+                        + " AND RewardItem1 = 0 AND RewardChoiceItem1 <> " + m_data.id + ";\n";
+            }
+            if (IsCheckboxChecked("objective of") && m_itemObjectiveOfDatas != null
+                && m_itemObjectiveOfDatas.Length > 0)
+            {
+                returnSql += "-- Objective of: fills RequiredItem1 only where empty; check the required count by hand.\n";
+                foreach (ItemCreateItemParsing questData in m_itemObjectiveOfDatas)
+                    returnSql += "UPDATE quest_template SET RequiredItem1 = " + m_data.id
+                        + ", RequiredItemCount1 = 1 WHERE ID = " + questData.id
+                        + " AND RequiredItem1 = 0;\n";
+            }
+
             // Checked options with no list on the page explain themselves in
             // the .sql instead of leaving an empty file (quest/crafted items
             // such as Shadowmourne are not dropped, sold or containers).
@@ -476,6 +533,10 @@ namespace WowHeadParser.Entities
             if (IsCheckboxChecked("milling") && (m_itemMillingDatas == null || m_itemMillingDatas.Length == 0))
                 returnSql += "-- Milling: item " + m_data.id + " is not an herb with a milling list on the Wowhead page.\n";
 
+            if (IsCheckboxChecked("reward from") && (m_itemRewardFromDatas == null || m_itemRewardFromDatas.Length == 0))
+                returnSql += "-- Reward from: no quest rewards item " + m_data.id + " on the Wowhead page.\n";
+            if (IsCheckboxChecked("objective of") && (m_itemObjectiveOfDatas == null || m_itemObjectiveOfDatas.Length == 0))
+                returnSql += "-- Objective of: item " + m_data.id + " is no quest objective on the Wowhead page.\n";
             if (IsCheckboxChecked("contained in")
                 && (m_itemContainedObjectDatas == null || m_itemContainedObjectDatas.Length == 0)
                 && (m_itemContainedItemDatas == null || m_itemContainedItemDatas.Length == 0))
@@ -518,6 +579,8 @@ namespace WowHeadParser.Entities
         protected ItemLootTemplateParsing[] m_itemMillingDatas;
         protected ItemLootTemplateParsing[] m_itemContainedObjectDatas;
         protected ItemLootTemplateParsing[] m_itemContainedItemDatas;
+        protected ItemCreateItemParsing[] m_itemRewardFromDatas;
+        protected ItemCreateItemParsing[] m_itemObjectiveOfDatas;
 
         protected SqlBuilder m_spellLootTemplateBuilder;
         protected SqlBuilder m_itemLootTemplateBuilder;
