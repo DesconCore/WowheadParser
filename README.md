@@ -1,5 +1,7 @@
 # WowheadParser for AzerothCore (WotLK 3.3.5)
 
+[![Build WowheadParser](https://github.com/DesconCore/WowheadParser/actions/workflows/build-wowheadparser.yml/badge.svg)](https://github.com/DesconCore/WowheadParser/actions/workflows/build-wowheadparser.yml)
+
 Extracts, parses and outputs SQL information from the WotLK section
 of Wowhead (`https://www.wowhead.com/wotlk/...`) by a single ID,
 range of IDs or a zone, generating SQL for **AzerothCore**
@@ -76,3 +78,11 @@ Open `WowHeadParser.sln` in **Visual Studio 2022** and build
 targeting pack is required. No NuGet restore is needed:
 `Newtonsoft.Json.dll` is referenced directly from the project
 folder.
+
+Alternatively, let GitHub compile it for you: **Actions** tab >
+**Build WowheadParser** > **Run workflow** builds the program on
+a GitHub Windows runner and gives back a ready-to-use zip as the
+**WowheadParser-package** artifact (downloading artifacts needs
+a GitHub login). Running it with a tag such as `v1.0.0`, or
+pushing a `v*` tag, also publishes a GitHub Release anyone can
+download. See [ACTIONS-BUILD.md](ACTIONS-BUILD.md).
