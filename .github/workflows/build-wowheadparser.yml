@@ -1,0 +1,240 @@
+name: Build WowheadParser
+
+# Builds WowheadParser on a GitHub Windows runner and packages the
+# ready-to-use program (WowHeadParser.exe + Newtonsoft.Json.dll) as a
+# downloadable zip. Nothing is compiled on your PC.
+#
+# Two ways to run it:
+#   1. Manual (Actions tab > Build WowheadParser > Run workflow):
+#      builds and uploads the zip as a workflow artifact to download.
+#      Fill in the optional "tag" input (for example v1.0.0) if you
+#      also want a GitHub Release created with that tag.
+#   2. Pushing a version tag (v*): builds and publishes a GitHub
+#      Release with the zip attached, automatically.
+#
+# Normal pushes to master do NOT run this build.
+
+"on":
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (e.g. v1.0.0). Leave empty for artifact only."
+        type: string
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*"
+
+concurrency:
+  group: build-wowheadparser-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build WowheadParser and package the zip
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      is_release: ${{ steps.package.outputs.is_release }}
+      tag: ${{ steps.package.outputs.tag }}
+      zip_name: ${{ steps.package.outputs.zip_name }}
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      # Old-style .NET Framework 4.7.2 WinForms project. No NuGet
+      # restore is needed: Newtonsoft.Json.dll is referenced
+      # directly from the project folder.
+      - name: Build WowheadParser (Release)
+        shell: cmd
+        run: msbuild WowHeadParser\WowHeadParser.csproj /p:Configuration=Release /p:Platform=AnyCPU /m /nologo /verbosity:minimal
+
+      - name: Verify the executable
+        shell: pwsh
+        run: |
+          $exePath = "WowHeadParser\bin\Release\WowHeadParser.exe"
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "WowHeadParser.exe was not created in WowHeadParser\bin\Release."
+          }
+          $exe = Get-Item -LiteralPath $exePath
+          if ($exe.Length -eq 0) { throw "WowHeadParser.exe is empty (0 bytes)." }
+          Write-Host ("WowHeadParser.exe: {0:N0} bytes" -f $exe.Length)
+          Write-Host "SHA256: $((Get-FileHash -LiteralPath $exePath -Algorithm SHA256).Hash)"
+          Write-Host "bin\Release contents:"
+          Get-ChildItem -LiteralPath "WowHeadParser\bin\Release" |
+            ForEach-Object { Write-Host ("  {0} ({1:N0} bytes)" -f $_.Name, $_.Length) }
+
+      - name: Package the ready-to-use zip
+        id: package
+        shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tag = ""
+          if ($env:GITHUB_REF -like "refs/tags/*") {
+            $tag = $env:GITHUB_REF_NAME
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_TAG)) {
+            $tag = $env:INPUT_TAG.Trim()
+          }
+          if ($tag -and $tag -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') {
+            throw "Invalid tag '$tag'. Use letters, numbers, dots, dashes or underscores, e.g. v1.0.0."
+          }
+          $isRelease = [bool]$tag
+          if ($isRelease) {
+            $zipName = "WowheadParser-$tag.zip"
+          } else {
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $zipName = "WowheadParser-$(Get-Date -Format 'yyyyMMdd')-$shortSha.zip"
+          }
+          Write-Host "Tag: '$tag'  Release: $isRelease  Zip: $zipName"
+
+          $stageRoot = Join-Path $env:RUNNER_TEMP "wowheadparser-package"
+          $stage = Join-Path $stageRoot "WowheadParser"
+          if (Test-Path -LiteralPath $stageRoot) {
+            Remove-Item -LiteralPath $stageRoot -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          Copy-Item -Path "WowHeadParser\bin\Release\*" -Destination $stage -Recurse -Force
+          Get-ChildItem -LiteralPath $stage -Recurse -File |
+            Where-Object { $_.Extension -in ".pdb", ".log" } |
+            Remove-Item -Force
+
+          # Newtonsoft.Json.dll is a Content item without
+          # CopyToOutputDirectory, so it may not be in bin\Release.
+          # The exe needs it next to it to run.
+          $jsonDll = Join-Path $stage "Newtonsoft.Json.dll"
+          if (-not (Test-Path -LiteralPath $jsonDll)) {
+            Copy-Item -LiteralPath "WowHeadParser\Newtonsoft.Json.dll" -Destination $jsonDll -Force
+            Write-Host "Newtonsoft.Json.dll was missing; copied from the project folder."
+          }
+
+          $exeConfig = Join-Path $stage "WowHeadParser.exe.config"
+          if (-not (Test-Path -LiteralPath $exeConfig)) {
+            Copy-Item -LiteralPath "WowHeadParser\App.config" -Destination $exeConfig -Force
+            Write-Host "WowHeadParser.exe.config was missing; copied from App.config."
+          }
+
+          foreach ($doc in @("README.md", "LICENSE")) {
+            if (Test-Path -LiteralPath $doc) {
+              Copy-Item -LiteralPath $doc -Destination $stage -Force
+            }
+          }
+
+          $required = @(
+            "WowHeadParser.exe",
+            "WowHeadParser.exe.config",
+            "Newtonsoft.Json.dll"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $item))) {
+              throw "Package is missing required item: $item"
+            }
+            Write-Host "  OK  $item"
+          }
+
+          $zipPath = Join-Path $env:RUNNER_TEMP $zipName
+          Compress-Archive -Path $stage -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $zip = Get-Item -LiteralPath $zipPath
+          if ($zip.Length -eq 0) { throw "$zipName is empty (0 bytes)." }
+          $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
+          "$hash  $zipName" | Out-File -FilePath "$zipPath.sha256.txt" -Encoding ascii
+          Write-Host ("{0}: {1:N1} MB" -f $zipName, ($zip.Length / 1MB))
+          Write-Host "SHA256: $hash"
+
+          "is_release=$($isRelease.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "PACKAGE_ZIP=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          @(
+            "## WowheadParser package built"
+            ""
+            "- File: ``$zipName``"
+            "- Size: {0:N1} MB" -f ($zip.Length / 1MB)
+            "- SHA256: ``$hash``"
+            ""
+            "Download it from the **Artifacts** section of this run"
+            "(or from the Release, when a tag was given), extract the"
+            "``WowheadParser`` folder anywhere and run"
+            "``WowHeadParser.exe``. Generated SQL is saved in the"
+            "``SQL`` folder beside the exe."
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload the package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WowheadParser-package
+          path: |
+            ${{ env.PACKAGE_ZIP }}
+            ${{ env.PACKAGE_ZIP }}.sha256.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: needs.build.outputs.is_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: WowheadParser-package
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build.outputs.tag }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          ## WowheadParser for AzerothCore (WotLK 3.3.5)
+
+          Parses the WotLK section of Wowhead and generates SQL for
+          AzerothCore (`acore_world`), built automatically by
+          GitHub Actions.
+
+          ### How to use
+
+          1. Download the `WowheadParser-*.zip` file below.
+          2. Extract the `WowheadParser` folder anywhere.
+          3. Run `WowHeadParser.exe`, pick the entity/options, paste
+             an ID, several IDs, a range or a Wowhead URL, and parse.
+          4. Generated SQL is saved in the `SQL` folder beside the
+             exe. Review it and back up `acore_world` before
+             importing; the tool never connects to a database.
+
+          Requires Windows with .NET Framework 4.7.2.
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; replacing its assets."
+            gh release upload "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256.txt" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" "$ZIP_NAME.sha256.txt" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "WowheadParser $TAG" \
+              --notes-file release-notes.md
+          fi
+          echo "Release published: $TAG ($ZIP_NAME)"
