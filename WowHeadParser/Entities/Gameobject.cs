@@ -254,8 +254,8 @@ namespace WowHeadParser.Entities
                     if (idMultiplier < 1)
                         continue;
 
-                    int minLootCount = gameobjectLootData.stack.Length >= 1 ? gameobjectLootData.stack[0] : 1;
-                    int maxLootCount = gameobjectLootData.stack.Length >= 2 ? gameobjectLootData.stack[1] : minLootCount;
+                    int minLootCount = gameobjectLootData.stack != null && gameobjectLootData.stack.Length >= 1 ? gameobjectLootData.stack[0] : 1;
+                    int maxLootCount = gameobjectLootData.stack != null && gameobjectLootData.stack.Length >= 2 ? gameobjectLootData.stack[1] : minLootCount;
 
 
                     m_gameobjectLootBuilder.AppendFieldsValue(  m_data.id, // Entry

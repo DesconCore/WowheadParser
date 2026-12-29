@@ -74,7 +74,9 @@ namespace WowHeadParser.Entities
     class CreatureLootItemParsing : CreatureLootParsing
     {
         public int classs;
-        public int count;
+        // No second "count" here: it hid CreatureLootParsing.count,
+        // so the percent math read the base field (always 0) and
+        // every drop came out with Chance 0.
         public int[] bonustrees;
     }
 
@@ -204,13 +206,15 @@ namespace WowHeadParser.Entities
             if (IsCheckboxChecked("loot"))
             {
                 String creatureLootJSon = Tools.ExtractListviewData(creatureHtml, "drops");
-                String creatureLootCurrencyJSon = Tools.ExtractListviewData(creatureHtml, "drop-currency");
+                String creatureLootCurrencyJSon = Tools.ExtractListviewData(creatureHtml, "drop-currency")
+                    ?? Tools.ExtractListviewData(creatureHtml, "drops-currency");
                 if (creatureLootJSon != null || creatureLootCurrencyJSon != null)
                 {
                     CreatureLootItemParsing[] creatureLootDatas = creatureLootJSon != null ? JsonConvert.DeserializeObject<CreatureLootItemParsing[]>(creatureLootJSon) : new CreatureLootItemParsing[0];
                     CreatureLootCurrencyParsing[] creatureLootCurrencyDatas = creatureLootCurrencyJSon != null ? JsonConvert.DeserializeObject<CreatureLootCurrencyParsing[]>(creatureLootCurrencyJSon) : new CreatureLootCurrencyParsing[0];
 
-                    SetCreatureLootData(creatureLootDatas, creatureLootCurrencyDatas);
+                    SetCreatureLootData(creatureLootDatas, creatureLootCurrencyDatas,
+                        Tools.ExtractListviewTotalCount(creatureHtml, "drops"));
                     optionSelected = true;
                 }
             }
@@ -356,11 +360,9 @@ namespace WowHeadParser.Entities
             m_npcVendorDatas = npcVendorDatas;
         }
 
-        public void SetCreatureLootData(CreatureLootItemParsing[] creatureLootItemDatas, CreatureLootCurrencyParsing[] creatureLootCurrencyDatas)
+        public void SetCreatureLootData(CreatureLootItemParsing[] creatureLootItemDatas, CreatureLootCurrencyParsing[] creatureLootCurrencyDatas, int totalCount = 0)
         {
             List<CreatureLootParsing> lootsData = new List<CreatureLootParsing>();
-
-            List<String> modes = new List<String>() { "4", "8", "16", "32", "64", "65536", "131072", "33554432" };
 
             CreatureLootParsing[] allLootData = new CreatureLootParsing[creatureLootItemDatas.Length + creatureLootCurrencyDatas.Length];
             Array.Copy(creatureLootItemDatas, allLootData, creatureLootItemDatas.Length);
@@ -368,91 +370,76 @@ namespace WowHeadParser.Entities
 
             for (uint i = 0; i < allLootData.Length; ++i)
             {
-                float count = 0.0f;
-                float outof = 0.0f;
                 float percent = 0.0f;
-                String currentMode = "";
+                String currentMode = "0";
+                bool percentKnown = false;
 
-                try
+                // WotLK rows carry count/outof directly. Rows without
+                // their own outof fall back to the listview total.
+                int outof = allLootData[i].outof > 0 ? allLootData[i].outof : totalCount;
+                if (outof > 0 && allLootData[i].count >= 0)
                 {
-                    if (allLootData[i].outof > 0)
-                    {
-                        percent = (float)allLootData[i].count * 100 / (float)allLootData[i].outof;
-                        currentMode = "0";
-                        throw new Exception("direct count/outof used");
-                    }
-
-                    String realItemMode = allLootData[i].modes["mode"];
-                    String treatmentItemMode = realItemMode;
-
-                    switch (realItemMode)
-                    {
-                        case "24":
-                            treatmentItemMode = "8";
-                            break;
-                        case "33554433":
-                        case "33554434":
-                            treatmentItemMode = "4";
-                            break;
-                    }
-
-                    count = (float)Convert.ToDouble(allLootData[i].modes[treatmentItemMode]["count"]);
-                    outof = (float)Convert.ToDouble(allLootData[i].modes[treatmentItemMode]["outof"]);
-
-                    if (count == -1 || count > outof)
-                        percent = 0;
-                    else
-                        percent = count * 100 / outof;
-
-                    /* Zero percentage items should be handled with a warning, hence commented out
-                    if (count < 25 && percent < 0.05f)
-                        continue;
-                    */
-
-                    currentMode = realItemMode;
+                    percent = (float)allLootData[i].count * 100 / (float)outof;
+                    percentKnown = true;
                 }
-                catch (Exception e)
+                else if (allLootData[i].modes != null)
                 {
-                    foreach (String mode in modes)
+                    // Retail-style rows: chances live per difficulty
+                    // mode. Try the row's own mode first, then the
+                    // plain "0" mode, then any mode with data. Rows
+                    // must not be dropped just because modes is
+                    // missing or shaped differently.
+                    List<String> modeKeys = new List<String>();
+                    try
+                    {
+                        String realItemMode = Convert.ToString(allLootData[i].modes["mode"]);
+                        if (!String.IsNullOrEmpty(realItemMode))
+                        {
+                            currentMode = realItemMode;
+                            modeKeys.Add(realItemMode);
+                            if (realItemMode == "24")
+                                modeKeys.Add("8");
+                            if (realItemMode == "33554433" || realItemMode == "33554434")
+                                modeKeys.Add("4");
+                        }
+                    }
+                    catch (Exception) { }
+                    modeKeys.Add("0");
+                    modeKeys.Add("4");
+                    modeKeys.Add("8");
+                    modeKeys.Add("16");
+                    modeKeys.Add("32");
+                    modeKeys.Add("64");
+
+                    foreach (String modeKey in modeKeys)
                     {
                         try
                         {
-                            count = (float)Convert.ToDouble(allLootData[i].modes["0"]["count"]) != -1 ? (float)Convert.ToDouble(allLootData[i].modes["0"]["count"]) : 0.0f;
-                            outof = (float)Convert.ToDouble(allLootData[i].modes["0"]["outof"]);
-                            if (count != 0.0f)
-                                percent = count * 100 / outof;
-                            else
-                                percent = 0.0f;
-
-                            /* Zero percentage items should be handled with a warning, hence commented out
-                            if (count < 25 && percent < 0.05f)
-                                continue;
-                            */
-
-                            currentMode = mode;
-                            break;
+                            float count = (float)Convert.ToDouble(allLootData[i].modes[modeKey]["count"]);
+                            float modeOutof = (float)Convert.ToDouble(allLootData[i].modes[modeKey]["outof"]);
+                            if (modeOutof > 0 && count >= 0)
+                            {
+                                percent = count * 100 / modeOutof;
+                                percentKnown = true;
+                                break;
+                            }
                         }
-                        catch (Exception)
-                        {
-                        }
+                        catch (Exception) { }
                     }
                 }
 
-                if (currentMode == "")
-                {
-                    continue;
-                }
+                if (!percentKnown)
+                    percent = 0.0f;
+                if (percent > 100.0f)
+                    percent = 100.0f;
 
-                CreatureLootItemParsing currentItemParsing = null;
-                try
-                {
-                    currentItemParsing = (CreatureLootItemParsing)allLootData[i];
-                }
-                catch (Exception ex) { }
+                CreatureLootItemParsing currentItemParsing = allLootData[i] as CreatureLootItemParsing;
 
                 allLootData[i].questRequired = (currentItemParsing != null && currentItemParsing.classs == 12) ? "1" : "0";
                 allLootData[i].percent = Tools.NormalizeFloat(percent);
                 allLootData[i].mode = currentMode;
+                if (allLootData[i].stack == null || allLootData[i].stack.Length == 0)
+                    allLootData[i].stack = new int[] { 1, 1 };
                 lootsData.Add(allLootData[i]);
             }
 
@@ -601,6 +588,15 @@ namespace WowHeadParser.Entities
                 returnSql += m_npcVendorBuilder.ToString() + "\n";
             }
 
+            if (IsCheckboxChecked("loot")
+                && (m_creatureLootDatas == null || m_creatureLootDatas.Length == 0))
+            {
+                // Never fail silently: loot only exists on the full
+                // Wowhead page, not in the tooltip fallback.
+                returnSql += m_fromFallbackFormat
+                    ? "-- Loot skipped: Wowhead full page could not be read, only the tooltip format (no drops list). Wait a few minutes, open the page once in your browser, then parse again.\n"
+                    : "-- Loot: no drops found on the Wowhead page for this NPC.\n";
+            }
             if (IsCheckboxChecked("loot") && m_creatureLootDatas != null)
             {
                 bool referenceAdded = false;
@@ -632,8 +628,8 @@ namespace WowHeadParser.Entities
                     }
                     catch (Exception ex) { }
 
-                    int minLootCount = creatureLootData.stack.Length >= 1 ? creatureLootData.stack[0] : 1;
-                    int maxLootCount = creatureLootData.stack.Length >= 2 ? creatureLootData.stack[1] : minLootCount;
+                    int minLootCount = creatureLootData.stack != null && creatureLootData.stack.Length >= 1 ? creatureLootData.stack[0] : 1;
+                    int maxLootCount = creatureLootData.stack != null && creatureLootData.stack.Length >= 2 ? creatureLootData.stack[1] : minLootCount;
 
                     // If bonuses, certainly an important loot, set to references
                     if (!IsCheckboxChecked("is dungeon/raid boss") || (creatureLootItemData == null || creatureLootItemData.bonustrees == null))
@@ -716,8 +712,8 @@ namespace WowHeadParser.Entities
                                                                 0, // QuestRequired
                                                                 1, // LootMode
                                                                 0, // GroupId
-                                                                creatureSkinningData.stack[0], // MinCount
-                                                                creatureSkinningData.stack[1], // MaxCount
+                                                                creatureSkinningData.stack != null && creatureSkinningData.stack.Length >= 1 ? creatureSkinningData.stack[0] : 1, // MinCount
+                                                                creatureSkinningData.stack != null && creatureSkinningData.stack.Length >= 2 ? creatureSkinningData.stack[1] : 1, // MaxCount
                                                                 ""); // Comment
                 }
 

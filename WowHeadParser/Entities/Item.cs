@@ -228,8 +228,8 @@ namespace WowHeadParser.Entities
                     int outof = itemLootData.outof > 0 ? itemLootData.outof : m_lootMaxCount;
                     String percent = outof > 0 ? Tools.NormalizeFloat((float)itemLootData.count / (float)outof * 100) : "0";
 
-                    int minLootCount = itemLootData.stack.Length >= 1 ? itemLootData.stack[0] : 1;
-                    int maxLootCount = itemLootData.stack.Length >= 2 ? itemLootData.stack[1] : minLootCount;
+                    int minLootCount = itemLootData.stack != null && itemLootData.stack.Length >= 1 ? itemLootData.stack[0] : 1;
+                    int maxLootCount = itemLootData.stack != null && itemLootData.stack.Length >= 2 ? itemLootData.stack[1] : minLootCount;
 
                     m_itemLootTemplateBuilder.AppendFieldsValue(m_data.id, // Entry
                                                                 itemLootData.id, // Item

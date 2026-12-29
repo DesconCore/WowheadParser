@@ -247,8 +247,13 @@ namespace WowHeadParser
             {
                 if (SessionWarmedUp && !force)
                     return;
-                SessionWarmedUp = true;
                 FetchWowheadOnce("https://www.wowhead.com/wotlk", webClient, false);
+                // Only count the session as warmed when the front
+                // page really came through; a 202 challenge here
+                // means the next entity request would be challenged
+                // too (and loot/listviews only exist on the full
+                // page), so let the next parse warm up again.
+                SessionWarmedUp = !LastFetchWasChallenge && LastFetchStatus < 400;
             }
         }
 
@@ -404,7 +409,21 @@ namespace WowHeadParser
                 if (IsUsableEntityPage(retryHtml, type, id))
                     return retryHtml;
                 if (IsFetchBlocked(retryHtml))
+                {
                     html = retryHtml;
+                    // Loot/vendor/quest listviews only exist on the
+                    // full page; the tooltip fallback below has no
+                    // drops at all. One patient retry after a pause
+                    // (WAF immunity is short) is worth it before
+                    // giving up on the full page.
+                    Thread.Sleep(8000);
+                    EnsureWowheadSession(webClient, true);
+                    retryHtml = FetchWowheadOnce(url, webClient, false);
+                    if (IsUsableEntityPage(retryHtml, type, id))
+                        return retryHtml;
+                    if (IsFetchBlocked(retryHtml))
+                        html = retryHtml;
+                }
             }
             // A real 404 means the entity does not exist; the
             // other formats would only repeat that.
@@ -756,7 +775,9 @@ namespace WowHeadParser
                 "g_listviews['" + id + "']",
                 "g_listviews[\"" + id + "\"]",
                 "id: '" + id + "'",
+                "id:'" + id + "'",
                 "id: \"" + id + "\"",
+                "id:\"" + id + "\"",
                 "\"id\":\"" + id + "\"",
                 "\"id\": \"" + id + "\"",
             };
@@ -766,42 +787,85 @@ namespace WowHeadParser
                 int at = html.IndexOf(anchor, StringComparison.Ordinal);
                 while (at >= 0)
                 {
-                    int searchFrom = at + anchor.Length;
-                    int windowEnd = Math.Min(html.Length, searchFrom + 8000);
-                    int dataAt = -1;
-                    foreach (String dataKey in new String[] { "data:", "\"data\":", "data =" })
+                    // Direct assignment: g_listviews.drops.data = [ ... ];
+                    if (anchor.EndsWith(".data", StringComparison.Ordinal))
                     {
-                        int found = html.IndexOf(dataKey, searchFrom, StringComparison.Ordinal);
-                        if (found >= 0 && found < windowEnd && (dataAt < 0 || found < dataAt))
-                            dataAt = found;
+                        int eq = html.IndexOf('=', at + anchor.Length);
+                        int arr = eq >= 0 ? html.IndexOf('[', eq) : -1;
+                        if (arr >= 0 && arr - at < anchor.Length + 40)
+                        {
+                            String direct = ExtractBalanced(html, arr, '[', ']');
+                            if (direct != null)
+                                return direct;
+                        }
                     }
+                    else
+                    {
+                        // Bound the search to this listview only: the
+                        // balanced new Listview({ ... }) object when
+                        // there is one, otherwise up to the next
+                        // listview. Column config inside the object
+                        // (extraCols: [{id: 'count', ...}, ...]) must
+                        // NOT be mistaken for another listview - that
+                        // is what made drops/loot come back empty.
+                        String scope = null;
+                        int listviewAt = at > 0
+                            ? html.LastIndexOf("new Listview", at, StringComparison.Ordinal)
+                            : -1;
+                        if (listviewAt >= 0 && at - listviewAt < 2000)
+                        {
+                            int brace = html.IndexOf('{', listviewAt);
+                            if (brace >= 0 && brace < at)
+                                scope = ExtractBalanced(html, brace, '{', '}');
+                        }
+                        if (scope == null)
+                        {
+                            int nextListview = html.IndexOf("new Listview",
+                                at + anchor.Length, StringComparison.Ordinal);
+                            int scopeEnd = nextListview >= 0
+                                ? nextListview
+                                : Math.Min(html.Length, at + 60000);
+                            scope = html.Substring(at, scopeEnd - at);
+                        }
 
-                    if (dataAt >= 0)
-                    {
-                        // Another listview starting before this data
-                        // array means the data belongs to that one.
-                        int nextId = -1;
-                        foreach (String idKey in new String[] { "id: '", "id: \"", "\"id\":\"" })
-                        {
-                            int found = html.IndexOf(idKey, searchFrom, StringComparison.Ordinal);
-                            if (found >= 0 && (nextId < 0 || found < nextId))
-                                nextId = found;
-                        }
-                        if (nextId < 0 || dataAt < nextId)
-                        {
-                            int start = html.IndexOf('[', dataAt);
-                            if (start >= 0 && start < windowEnd)
-                            {
-                                String array = ExtractBalanced(html, start, '[', ']');
-                                if (array != null)
-                                    return array;
-                            }
-                        }
+                        String array = ExtractDataArrayFromScope(scope);
+                        if (array != null)
+                            return array;
                     }
-                    at = html.IndexOf(anchor, searchFrom, StringComparison.Ordinal);
+                    at = html.IndexOf(anchor, at + anchor.Length, StringComparison.Ordinal);
                 }
             }
             return null;
+        }
+
+        // The rows array of a listview object: data: [ {...}, ... ].
+        // It normally sits after the column config, so prefer the
+        // last data array whose rows carry an id field.
+        private static String ExtractDataArrayFromScope(String scope)
+        {
+            if (String.IsNullOrEmpty(scope))
+                return null;
+            String best = null;
+            foreach (String dataKey in new String[] { "data:", "\"data\":", "data =" })
+            {
+                int at = scope.IndexOf(dataKey, StringComparison.Ordinal);
+                while (at >= 0)
+                {
+                    int arr = scope.IndexOf('[', at + dataKey.Length);
+                    if (arr >= 0 && arr - at < dataKey.Length + 30)
+                    {
+                        String array = ExtractBalanced(scope, arr, '[', ']');
+                        if (array != null && array.Length > 2
+                            && (array.IndexOf("\"id\"", StringComparison.Ordinal) >= 0
+                                || array.IndexOf("id:", StringComparison.Ordinal) >= 0))
+                            best = array;
+                        else if (array != null && best == null)
+                            best = array;
+                    }
+                    at = scope.IndexOf(dataKey, at + dataKey.Length, StringComparison.Ordinal);
+                }
+            }
+            return best;
         }
 
         public static String ExtractListviewTemplate(String html, String id)
@@ -841,16 +905,41 @@ namespace WowHeadParser
             if (String.IsNullOrEmpty(html))
                 return 0;
 
-            int at = html.IndexOf("'" + id + "'", StringComparison.Ordinal);
-            if (at < 0)
-                at = html.IndexOf("\"" + id + "\"", StringComparison.Ordinal);
-            if (at < 0)
-                return 0;
-
-            String window = html.Substring(at, Math.Min(800, html.Length - at));
-            Match match = Regex.Match(window, "_totalCount:\\s*([0-9]+)");
-            int total;
-            return match.Success && Int32.TryParse(match.Groups[1].Value, out total) ? total : 0;
+            // The first mention of the id can be a tab/link far from
+            // the listview config, and _totalCount can sit behind a
+            // long column config: check every id occurrence, bounded
+            // by the next listview.
+            String[] anchors =
+            {
+                "id: '" + id + "'",
+                "id:'" + id + "'",
+                "id: \"" + id + "\"",
+                "\"id\":\"" + id + "\"",
+                "\"id\": \"" + id + "\"",
+                "'" + id + "'",
+                "\"" + id + "\"",
+            };
+            foreach (String anchor in anchors)
+            {
+                int at = html.IndexOf(anchor, StringComparison.Ordinal);
+                while (at >= 0)
+                {
+                    int nextListview = html.IndexOf("new Listview",
+                        at + anchor.Length, StringComparison.Ordinal);
+                    int windowEnd = nextListview >= 0
+                        ? nextListview
+                        : Math.Min(html.Length, at + 60000);
+                    String window = html.Substring(at, windowEnd - at);
+                    Match match = Regex.Match(window,
+                        "(?:_totalCount|totalCount)[\"']?\\s*:\\s*([0-9]+)");
+                    int total;
+                    if (match.Success && Int32.TryParse(match.Groups[1].Value, out total)
+                        && total > 0)
+                        return total;
+                    at = html.IndexOf(anchor, at + anchor.Length, StringComparison.Ordinal);
+                }
+            }
+            return 0;
         }
 
         private static String ExtractBalanced(String text, int start, char open, char close)
