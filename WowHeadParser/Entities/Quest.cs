@@ -19,6 +19,7 @@ namespace WowHeadParser.Entities
             public int[] currencyrewards;
             public int money;
             public string name;
+            public int level;
             public int reqlevel;
             public int side;
             public int type;
@@ -92,12 +93,23 @@ namespace WowHeadParser.Entities
                 return FailParse(Tools.DescribeFetchFailure(GetWowheadUrl()));
 
             bool entityFound = Tools.HasEntityLink(questHtml, "quest", m_data.id);
+            String questDataJSon = Tools.ExtractEntityData(questHtml, "g_quests", m_data.id);
+            if (questDataJSon != null)
+            {
+                int requestedId = m_data.id;
+                m_data = JsonConvert.DeserializeObject<QuestTemplateParsing>(questDataJSon);
+                if (m_data.id == 0)
+                    m_data.id = requestedId;
+                entityFound = true;
+            }
+            if (IsCheckboxChecked("template"))
+                optionSelected = true;
 
             if (IsCheckboxChecked("starter/ender"))
             {
                 // WotLK quest pages list starters/enders as listviews;
                 // the template tells creature from gameobject rows.
-                foreach (String listviewId in new String[] { "starts", "ends" })
+                foreach (String listviewId in new String[] { "starts", "started-by", "start", "ends", "ended-by", "end" })
                 {
                     String rowsJson = Tools.ExtractListviewData(questHtml, listviewId);
                     if (rowsJson == null)
@@ -112,23 +124,50 @@ namespace WowHeadParser.Entities
                         if (seen.Contains(relationId))
                             continue;
                         seen.Add(relationId);
+                        m_hasStarterEnderRows = true;
 
                         if (template == "object")
                         {
-                            if (listviewId == "starts")
+                            if (listviewId.StartsWith("start"))
                                 m_builderGoStarter.AppendFieldsValue(relationId, m_data.id);
                             else
                                 m_builderGoEnder.AppendFieldsValue(relationId, m_data.id);
                         }
                         else
                         {
-                            if (listviewId == "starts")
+                            if (listviewId.StartsWith("start"))
                                 m_builderStarter.AppendFieldsValue(relationId, m_data.id);
                             else
                                 m_builderEnder.AppendFieldsValue(relationId, m_data.id);
                         }
                     }
                     optionSelected = true;
+                }
+                // Quick Facts fallback: current quest pages may show
+                // Start:/End: links without starts/ends listviews
+                // (quest 2040, Underground Assault, is one of them).
+                if (!m_hasStarterEnderRows)
+                {
+                    foreach (System.Text.RegularExpressions.Match match in
+                        System.Text.RegularExpressions.Regex.Matches(questHtml,
+                            @"(Start|End):\s*(?:\[[^\]]*\]\s*)?<a[^>]+href=\"[^\"]*?/(npc|object)=(\d+)"))
+                    {
+                        int relationId = Int32.Parse(match.Groups[3].Value);
+                        bool isStart = match.Groups[1].Value == "Start";
+                        if (match.Groups[2].Value == "object")
+                        {
+                            if (isStart) m_builderGoStarter.AppendFieldsValue(relationId, m_data.id);
+                            else m_builderGoEnder.AppendFieldsValue(relationId, m_data.id);
+                        }
+                        else
+                        {
+                            if (isStart) m_builderStarter.AppendFieldsValue(relationId, m_data.id);
+                            else m_builderEnder.AppendFieldsValue(relationId, m_data.id);
+                        }
+                        m_hasStarterEnderRows = true;
+                    }
+                    if (m_hasStarterEnderRows)
+                        optionSelected = true;
                 }
             }
 
@@ -319,6 +358,24 @@ namespace WowHeadParser.Entities
         {
             String sqlRequest = "";
 
+            if (IsCheckboxChecked("template"))
+            {
+                if (!String.IsNullOrEmpty(m_data.name))
+                {
+                    List<String> fields = new List<String>();
+                    List<String> values = new List<String>();
+                    fields.Add("LogTitle"); values.Add(m_data.name);
+                    if (m_data.level > 0) { fields.Add("QuestLevel"); values.Add(m_data.level.ToString()); }
+                    if (m_data.reqlevel > 0) { fields.Add("MinLevel"); values.Add(m_data.reqlevel.ToString()); }
+                    SqlBuilder templateBuilder = new SqlBuilder("quest_template", "ID", SqlQueryType.InsertOrUpdate);
+                    templateBuilder.SetFieldsNames(fields.ToArray());
+                    templateBuilder.AppendFieldsValue(m_data.id, values.ToArray());
+                    sqlRequest += templateBuilder.ToString() + "\n";
+                }
+                else
+                    sqlRequest += "-- Template skipped: quest name not found on the Wowhead page.\n";
+            }
+
             if (IsCheckboxChecked("starter/ender"))
             {
                 sqlRequest += m_builderStarter.ToString() + m_builderEnder.ToString()
@@ -341,10 +398,18 @@ namespace WowHeadParser.Entities
                 sqlRequest += m_builderRequiredClass.ToString();
             }
 
+            if (IsCheckboxChecked("starter/ender") && !m_hasStarterEnderRows)
+                sqlRequest += "-- Starter/ender: no starter or ender found on the Wowhead page for quest " + m_data.id + ".\n";
+            if (IsCheckboxChecked("serie") && String.IsNullOrWhiteSpace(m_builderSerieWithPrevious.ToString() + m_builderSerieWithoutPrevious.ToString()))
+                sqlRequest += "-- Serie: no quest series found on the Wowhead page for quest " + m_data.id + ".\n";
+            if (IsCheckboxChecked("class") && String.IsNullOrWhiteSpace(m_builderRequiredClass.ToString()))
+                sqlRequest += "-- Class: no class restriction found on the Wowhead page for quest " + m_data.id + " (all classes).\n";
+
             return sqlRequest;
         }
 
         private QuestTemplateParsing m_data;
+        private bool m_hasStarterEnderRows;
 
         protected SqlBuilder m_builderStarter;
         protected SqlBuilder m_builderEnder;

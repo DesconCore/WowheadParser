@@ -98,7 +98,7 @@ namespace WowHeadParser.Entities
                 entityFound = true;
             }
 
-            if (IsCheckboxChecked("locale"))
+            if (IsCheckboxChecked("locale") || IsCheckboxChecked("template"))
                 optionSelected = true;
 
             if (IsCheckboxChecked("loot"))
@@ -116,22 +116,22 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("herbalism"))
             {       
-                String gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism");
+                String gameobjectHerbalismJSon = Tools.ExtractListviewData(gameobjectHtml, "herbalism") ?? Tools.ExtractListviewData(gameobjectHtml, "contains");
                 if (gameobjectHerbalismJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectHerbalismDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectHerbalismJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism"), true);
+                    SetGameobjectHerbalismOrMiningData(gameobjectHerbalismDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism") > 0 ? Tools.ExtractListviewTotalCount(gameobjectHtml, "herbalism") : Tools.ExtractListviewTotalCount(gameobjectHtml, "contains"), true);
                     optionSelected = true;
                 }
             }
 
             if (IsCheckboxChecked("mining"))
             {
-                String gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "mining");
+                String gameobjectMiningJSon = Tools.ExtractListviewData(gameobjectHtml, "mining") ?? Tools.ExtractListviewData(gameobjectHtml, "contains");
                 if (gameobjectMiningJSon != null)
                 {
                     GameObjectLootParsing[] gameobjectMiningDatas = JsonConvert.DeserializeObject<GameObjectLootParsing[]>(gameobjectMiningJSon);
-                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "mining"), false);
+                    SetGameobjectHerbalismOrMiningData(gameobjectMiningDatas, Tools.ExtractListviewTotalCount(gameobjectHtml, "mining") > 0 ? Tools.ExtractListviewTotalCount(gameobjectHtml, "mining") : Tools.ExtractListviewTotalCount(gameobjectHtml, "contains"), false);
                     optionSelected = true;
                 }
             }
@@ -211,6 +211,19 @@ namespace WowHeadParser.Entities
 
             if (m_data.id == 0 || isError)
                 return returnSql;
+
+            if (IsCheckboxChecked("template"))
+            {
+                if (!String.IsNullOrEmpty(m_data.name))
+                {
+                    SqlBuilder templateBuilder = new SqlBuilder("gameobject_template", "entry", SqlQueryType.InsertOrUpdate);
+                    templateBuilder.SetFieldsNames("name");
+                    templateBuilder.AppendFieldsValue(m_data.id, m_data.name);
+                    returnSql += templateBuilder.ToString() + "\n";
+                }
+                else
+                    returnSql += "-- Template skipped: object name not found on the Wowhead page.\n";
+            }
 
             if (IsCheckboxChecked("locale"))
             {
@@ -314,6 +327,13 @@ namespace WowHeadParser.Entities
 
                 returnSql += m_gameobjectMiningBuilder.ToString() + "\n";
             }
+
+            if (IsCheckboxChecked("loot") && (m_gameobjectLootDatas == null || m_gameobjectLootDatas.Length == 0))
+                returnSql += "-- Loot: no contains list found on the Wowhead page for object " + m_data.id + ".\n";
+            if (IsCheckboxChecked("herbalism") && (m_gameobjectHerbalismDatas == null || m_gameobjectHerbalismDatas.Length == 0))
+                returnSql += "-- Herbalism: no herbalism/contains list found on the Wowhead page for object " + m_data.id + ".\n";
+            if (IsCheckboxChecked("mining") && (m_gameobjectMiningDatas == null || m_gameobjectMiningDatas.Length == 0))
+                returnSql += "-- Mining: no mining/contains list found on the Wowhead page for object " + m_data.id + ".\n";
 
             return returnSql;
         }

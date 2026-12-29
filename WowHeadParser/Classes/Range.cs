@@ -4,6 +4,7 @@
 using System;
 using System.ComponentModel;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using WowHeadParser.Entities;
 
@@ -80,7 +81,9 @@ namespace WowHeadParser
                     String sql = entity.GetSQLRequest();
                     if (String.IsNullOrWhiteSpace(sql))
                         Tools.AppendSql(m_fileName,
-                            "\r\n-- ID " + (m_from + tempIndex) + ": parsed, but no SQL generated (check the selected options).\r\n");
+                            "\r\n-- ID " + (m_from + tempIndex) + ": parsed (" + m_optionName.TrimStart('_') +
+                            ", options: " + String.Join(", ", Properties.Settings.Default.checkedList.Cast<String>()) +
+                            "), but no SQL generated. Page: " + entity.GetWowheadUrl() + "\r\n");
                     else
                         Tools.AppendSql(m_fileName, "\r\n" + sql + "\r\n");
                 }

@@ -256,7 +256,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("quest starter"))
             {
-                String creatureQuestStarterJSon = Tools.ExtractListviewData(creatureHtml, "starts");
+                String creatureQuestStarterJSon = Tools.ExtractListviewData(creatureHtml, "starts") ?? Tools.ExtractListviewData(creatureHtml, "starts-quests") ?? Tools.ExtractListviewData(creatureHtml, "started-by");
                 if (creatureQuestStarterJSon != null)
                 {
                     QuestStarterEnderParsing[] creatureQuestStarterDatas = JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(creatureQuestStarterJSon);
@@ -267,7 +267,7 @@ namespace WowHeadParser.Entities
 
             if (IsCheckboxChecked("quest ender"))
             {
-                String creatureQuestEnderJSon = Tools.ExtractListviewData(creatureHtml, "ends");
+                String creatureQuestEnderJSon = Tools.ExtractListviewData(creatureHtml, "ends") ?? Tools.ExtractListviewData(creatureHtml, "ends-quests") ?? Tools.ExtractListviewData(creatureHtml, "ended-by");
                 if (creatureQuestEnderJSon != null)
                 {
                     QuestStarterEnderParsing[] creatureQuestEnderDatas = JsonConvert.DeserializeObject<QuestStarterEnderParsing[]>(creatureQuestEnderJSon);
@@ -785,6 +785,21 @@ namespace WowHeadParser.Entities
 
                 returnSql += m_creatureQuestEnderBuilder.ToString() + "\n";
             }
+
+            if (IsCheckboxChecked("vendor") && (m_npcVendorDatas == null || m_npcVendorDatas.Length == 0))
+                returnSql += "-- Vendor: no sells list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
+            if (IsCheckboxChecked("skinning") && (m_creatureSkinningDatas == null || m_creatureSkinningDatas.Length == 0))
+                returnSql += "-- Skinning: no skinning list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
+            if (IsCheckboxChecked("pickpocketing") && (m_creaturePickpocketDatas == null || m_creaturePickpocketDatas.Length == 0))
+                returnSql += "-- Pickpocketing: no pickpocketing list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
+            if (IsCheckboxChecked("trainer") && (m_creatureTrainerDatas == null || m_creatureTrainerDatas.Length == 0))
+                returnSql += "-- Trainer: no teaches list found on the Wowhead page for NPC " + m_creatureTemplateData.id + ".\n";
+            if (IsCheckboxChecked("quest starter") && (m_creatureQuestStarterDatas == null || m_creatureQuestStarterDatas.Length == 0))
+                returnSql += "-- Quest starter: NPC " + m_creatureTemplateData.id + " starts no quest on the Wowhead page.\n";
+            if (IsCheckboxChecked("quest ender") && (m_creatureQuestEnderDatas == null || m_creatureQuestEnderDatas.Length == 0))
+                returnSql += "-- Quest ender: NPC " + m_creatureTemplateData.id + " ends no quest on the Wowhead page.\n";
+            if (IsCheckboxChecked("is dungeon/raid boss") && String.IsNullOrWhiteSpace(returnSql))
+                returnSql += "-- Boss flag only changes loot grouping; mark loot/template too to generate SQL.\n";
 
             return returnSql;
         }

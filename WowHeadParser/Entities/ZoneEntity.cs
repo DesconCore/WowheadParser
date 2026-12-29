@@ -85,6 +85,9 @@ namespace WowHeadParser.Entities
                 returnSql += m_FishingLootTemplateBuilder.ToString() + "\n";
             }
 
+            if (IsCheckboxChecked("Fishing") && (m_fishingDatas == null || m_fishingDatas.Length == 0))
+                returnSql += "-- Fishing: no fishing list found on the Wowhead page for zone " + m_data.id + ".\n";
+
             return returnSql;
         }
 

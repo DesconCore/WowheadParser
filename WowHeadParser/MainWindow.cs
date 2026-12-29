@@ -290,6 +290,7 @@ namespace WowHeadParser
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
+                    leftListView.Items.Add("template");
                     leftListView.Items.Add("herbalism");
                     leftListView.Items.Add("locale");
                     leftListView.Items.Add("loot");
@@ -314,6 +315,7 @@ namespace WowHeadParser
                 {
                     leftDataGroup.Show();
                     leftDataGroup.Text = "Data";
+                    leftListView.Items.Add("template");
                     leftListView.Items.Add("class");
                     leftListView.Items.Add("serie");
                     leftListView.Items.Add("starter/ender");
