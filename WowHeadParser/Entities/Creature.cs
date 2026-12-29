@@ -594,7 +594,11 @@ namespace WowHeadParser.Entities
                 // Never fail silently: loot only exists on the full
                 // Wowhead page, not in the tooltip fallback.
                 returnSql += m_fromFallbackFormat
-                    ? "-- Loot skipped: Wowhead full page could not be read, only the tooltip format (no drops list). Open the page in your browser, save it as pages\\npc-" + m_creatureTemplateData.id + ".html next to the exe, then parse again.\n"
+                    ? "-- Loot skipped: Wowhead full page could not be read, only the tooltip format (no drops list)."
+                        + (String.IsNullOrEmpty(Tools.LastFullPageDiagnostic)
+                            ? ""
+                            : " Headless browser: " + Tools.LastFullPageDiagnostic + ".")
+                        + " Open the page in your browser, save it as pages\\npc-" + m_creatureTemplateData.id + ".html next to the exe, then parse again.\n"
                     : "-- Loot: no drops found on the Wowhead page for this NPC.\n";
             }
             if (IsCheckboxChecked("loot") && m_creatureLootDatas != null)

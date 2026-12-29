@@ -157,6 +157,9 @@ namespace WowHeadParser
         [ThreadStatic] public static int LastFetchStatus;
         [ThreadStatic] public static String LastFetchError;
         [ThreadStatic] public static bool LastFetchWasChallenge;
+        // Why the headless-browser full page failed, for the .sql
+        // comment: never leave the user guessing again.
+        [ThreadStatic] public static String LastFullPageDiagnostic;
 
         private static HttpClient SharedHttpClient;
         private static CookieContainer SharedCookies;
@@ -396,6 +399,7 @@ namespace WowHeadParser
             String type;
             int id;
             bool isEntity = TryParseEntityUrl(url, out type, out id);
+            LastFullPageDiagnostic = "";
 
             // A full page saved next to the exe (pages\npc-3.html)
             // always wins: the browser passes the anti-bot check
@@ -583,86 +587,184 @@ namespace WowHeadParser
             catch (Exception) { }
         }
 
-        private static String FindEdgeExecutable()
+        // Browsers that can run the anti-bot JavaScript for us:
+        // Edge ships with Windows, Chrome/Brave are tried too
+        // when installed. Returns full paths that exist.
+        private static List<String> FindBrowserExecutables()
         {
+            List<String> found = new List<String>();
+            String[][] candidates =
+            {
+                new String[] { "Microsoft", "Edge", "Application", "msedge.exe" },
+                new String[] { "Google", "Chrome", "Application", "chrome.exe" },
+                new String[] { "BraveSoftware", "Brave-Browser", "Application", "brave.exe" },
+            };
             String[] roots =
             {
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             };
-            foreach (String root in roots)
+            foreach (String[] parts in candidates)
             {
-                if (String.IsNullOrEmpty(root))
-                    continue;
-                String path = Path.Combine(root,
-                    "Microsoft", "Edge", "Application", "msedge.exe");
-                if (File.Exists(path))
-                    return path;
+                foreach (String root in roots)
+                {
+                    if (String.IsNullOrEmpty(root))
+                        continue;
+                    String path = Path.Combine(root,
+                        Path.Combine(parts));
+                    if (File.Exists(path) && !found.Contains(path))
+                    {
+                        found.Add(path);
+                        break;
+                    }
+                }
             }
-            return null;
+            return found;
         }
 
-        // Fetch the full page with headless Edge (--dump-dom runs
-        // the page JavaScript, including the anti-bot challenge,
-        // then prints the resulting DOM with the listview data).
-        // Returns "" when Edge is missing or anything fails; the
+        // One headless dump-dom run. The profile directory is
+        // PERSISTENT (pages\browser-profile next to the exe):
+        // the anti-bot challenge sets a token cookie and reloads
+        // the page, and a throwaway profile discarded that token
+        // after every attempt, so the next run was challenged
+        // from zero again. Keeping the profile lets the token
+        // survive between the warm-up, the retries and future
+        // parses. Delete pages\browser-profile to reset it.
+        private static String RunHeadlessDumpDom(String browser,
+            String profileDir, String url, out String diagnostic)
+        {
+            diagnostic = "";
+            try
+            {
+                Directory.CreateDirectory(profileDir);
+                ProcessStartInfo startInfo = new ProcessStartInfo();
+                startInfo.FileName = browser;
+                // No --virtual-time-budget: it fast-forwards timers
+                // and can dump the DOM before the challenge script
+                // finishes its network round-trip and reload.
+                // --timeout gives the real page time to settle.
+                // A normal browser user-agent (no "Headless") and
+                // AutomationControlled off keep the fingerprint
+                // close to the user's own browser.
+                startInfo.Arguments =
+                    "--headless=new --disable-gpu --no-first-run "
+                    + "--no-default-browser-check "
+                    + "--disable-extensions --mute-audio "
+                    + "--disable-blink-features=AutomationControlled "
+                    + "--window-size=1280,900 "
+                    + "--user-agent=\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    + "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    + "Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0\" "
+                    + "--user-data-dir=\"" + profileDir + "\" "
+                    + "--timeout=60000 "
+                    + "--dump-dom \"" + url + "\"";
+                startInfo.UseShellExecute = false;
+                startInfo.CreateNoWindow = true;
+                startInfo.RedirectStandardOutput = true;
+                startInfo.RedirectStandardError = true;
+                startInfo.StandardOutputEncoding = Encoding.UTF8;
+
+                using (Process process = Process.Start(startInfo))
+                {
+                    // Read asynchronously so a full pipe cannot
+                    // deadlock the browser before it finishes.
+                    System.Threading.Tasks.Task<String> output =
+                        process.StandardOutput.ReadToEndAsync();
+                    System.Threading.Tasks.Task<String> errors =
+                        process.StandardError.ReadToEndAsync();
+                    if (!process.WaitForExit(120000))
+                    {
+                        try { process.Kill(); } catch (Exception) { }
+                        diagnostic = Path.GetFileName(browser)
+                            + " timed out after 120s";
+                        return "";
+                    }
+                    String html = output.Result ?? "";
+                    String stderr = errors.Result ?? "";
+                    if (html.Length == 0)
+                    {
+                        diagnostic = Path.GetFileName(browser)
+                            + " returned an empty page (exit "
+                            + process.ExitCode + ")"
+                            + (stderr.Length > 0
+                                ? ": " + stderr.Trim().Split('\n')[0]
+                                : "");
+                    }
+                    else if (IsChallengePage(html))
+                    {
+                        diagnostic = Path.GetFileName(browser)
+                            + " still got the anti-bot challenge page ("
+                            + html.Length + " chars)";
+                    }
+                    return html;
+                }
+            }
+            catch (Exception ex)
+            {
+                diagnostic = Path.GetFileName(browser) + " failed: "
+                    + ex.GetBaseException().Message;
+                return "";
+            }
+        }
+
+        // Fetch the full page with a headless browser. The 202
+        // answer is a silent JavaScript challenge HttpClient can
+        // never run, but Edge/Chrome/Brave are real browsers.
+        // Sequence per browser, all in the same persistent
+        // profile: warm up on the WotLK front page (the challenge
+        // token cookie is set there), then the entity page, and
+        // one retry of the entity page - the first entity hit may
+        // itself be the challenge that sets the token, and only
+        // the reload after it is the real page. Returns "" and
+        // fills LastFullPageDiagnostic when everything fails; the
         // caller then falls back to the tooltip format as before.
         private static String TryFetchFullPageWithEdge(String url)
         {
-            String edge = FindEdgeExecutable();
-            if (edge == null)
+            List<String> browsers = FindBrowserExecutables();
+            if (browsers.Count == 0)
+            {
+                LastFullPageDiagnostic =
+                    "no Edge/Chrome/Brave browser found on this PC";
                 return "";
+            }
 
             lock (EdgeLock)
             {
-                String profileDir = Path.Combine(Path.GetTempPath(),
-                    "WowHeadParser-edge-" + Guid.NewGuid().ToString("N"));
-                try
+                List<String> diagnostics = new List<String>();
+                foreach (String browser in browsers)
                 {
-                    ProcessStartInfo startInfo = new ProcessStartInfo();
-                    startInfo.FileName = edge;
-                    startInfo.Arguments =
-                        "--headless=new --disable-gpu --no-first-run "
-                        + "--disable-extensions --mute-audio "
-                        + "--user-data-dir=\"" + profileDir + "\" "
-                        + "--virtual-time-budget=20000 "
-                        + "--dump-dom \"" + url + "\"";
-                    startInfo.UseShellExecute = false;
-                    startInfo.CreateNoWindow = true;
-                    startInfo.RedirectStandardOutput = true;
-                    startInfo.RedirectStandardError = true;
-                    startInfo.StandardOutputEncoding = Encoding.UTF8;
+                    String profileDir = Path.Combine(PagesDirectory(),
+                        "browser-profile-"
+                        + Path.GetFileNameWithoutExtension(browser));
+                    String diagnostic;
 
-                    using (Process process = Process.Start(startInfo))
+                    // Warm-up: front page first, same profile.
+                    RunHeadlessDumpDom(browser, profileDir,
+                        "https://www.wowhead.com/wotlk", out diagnostic);
+
+                    for (int attempt = 0; attempt < 2; attempt++)
                     {
-                        // Read asynchronously so a full pipe cannot
-                        // deadlock Edge before it finishes.
-                        System.Threading.Tasks.Task<String> output =
-                            process.StandardOutput.ReadToEndAsync();
-                        process.StandardError.ReadToEndAsync();
-                        if (!process.WaitForExit(90000))
+                        String html = RunHeadlessDumpDom(browser,
+                            profileDir, url, out diagnostic);
+                        if (!String.IsNullOrEmpty(html)
+                            && !IsChallengePage(html))
                         {
-                            try { process.Kill(); } catch (Exception) { }
-                            return "";
+                            LastFullPageDiagnostic = "";
+                            return html;
                         }
-                        String html = output.Result ?? "";
-                        return IsChallengePage(html) ? "" : html;
+                        if (diagnostic.Length > 0)
+                            diagnostics.Add(diagnostic);
+                        // Give the challenge token a moment before
+                        // the retry in the same profile.
+                        Thread.Sleep(3000);
                     }
                 }
-                catch (Exception)
-                {
-                    return "";
-                }
-                finally
-                {
-                    try
-                    {
-                        if (Directory.Exists(profileDir))
-                            Directory.Delete(profileDir, true);
-                    }
-                    catch (Exception) { }
-                }
+
+                LastFullPageDiagnostic = diagnostics.Count > 0
+                    ? String.Join("; ", diagnostics.ToArray())
+                    : "headless browser returned no usable page";
+                return "";
             }
         }
 
